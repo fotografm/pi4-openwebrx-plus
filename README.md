@@ -17,46 +17,111 @@ has internet, passthrough for hotspot clients.
 | SDR | RTL-SDR (RTL2832U), OpenWebRX+ on :8073, bias-tee OFF |
 | Clock | DS3231 RTC on I²C (`dtoverlay=i2c-rtc,ds3231`), NTP over Ethernet |
 
-In Raspberry Pi Imager set hostname, user and SSH key only. **Do not set up
-Wi-Fi** in Imager: wlan0 is the hotspot (install.sh deletes any Wi-Fi client
-profile it finds).
+## Install
 
-**Check the card before ejecting:** `bootfs/user-data` must contain
-`hostname: raspi88` and a `users:` block. On raspi84 and raspi88 Imager left
-the stock all-comments template, so the Pi booted with no user and SSH off
-(it looks dead). **Cause:** Ubuntu's apt `rpi-imager` 1.8.5 does not know
-the Trixie image format (`init_format: cloudinit-rpi`) and silently writes
-nothing. Use Imager 2.x (AppImage from raspberrypi.com/software). To fix a
-card by hand on the desktop, card mounted:
+Everything is done from a Linux PC on the same network as the Pi, over SSH.
+The scripts copy themselves to the Pi; git is not needed on the Pi.
 
-- write `user-data` by hand (example: `~/Notes/backups/raspi88/user-data.raspi88-20261118`,
-  password hash and key are the desktop's),
+### 1. What you need
+
+- Raspberry Pi 4B, microSD card (16 GB or more), 5.1 V / 3 A power supply
+- RTL-SDR dongle (RTL2832U) and antenna
+- DS3231 RTC module on the I²C pins (for another chip, change `RTC_CHIP`
+  at the top of `install.sh`)
+- Ethernet cable to a router with internet (needed for the install)
+- A Linux PC with `ssh`, `git` and an SSH key (`ssh-keygen -t ed25519` if
+  you have none)
+
+### 2. Flash the SD card
+
+Use **Raspberry Pi Imager 2.x** (AppImage from raspberrypi.com/software,
+not the old 1.8.5 from apt, see *If the Pi does not come up* below).
+
+- Device: Raspberry Pi 4. OS: **Raspberry Pi OS Lite (64-bit)**, Trixie.
+- Customisation:
+  - hostname `raspi88`
+  - username **`user`** (the scripts expect this name) and a password
+  - SSH on, public-key login, paste your PC's public key
+  - time zone and keyboard as you like
+  - **Wi-Fi: leave empty.** wlan0 becomes the hotspot and `install.sh`
+    deletes any Wi-Fi client profile it finds.
+
+Before ejecting, open `user-data` on the card's boot partition. It must
+contain `hostname: raspi88` and a `users:` block. If it is only comments,
+see below.
+
+### 3. First boot and find the Pi
+
+Put the card in, connect Ethernet and the RTL-SDR, power on and wait about
+two minutes. Find the Pi's IP in your router's DHCP list (name `raspi88`)
+and, ideally, reserve it there. The examples below use `198.51.100.200`;
+use your Pi's IP everywhere instead.
+
+    ssh user@198.51.100.200
+
+If that logs in, carry on.
+
+### 4. Get the repo and set the passwords (on the PC)
+
+    git clone https://github.com/fotografm/pi4-openwebrx-plus.git
+    cd pi4-openwebrx-plus
+    cp secrets.env.example secrets.env
+    nano secrets.env
+
+- `HOTSPOT_PSK`: Wi-Fi password for the hotspot, 8-63 characters
+- `OWRX_ADMIN_PASSWORD`: password for the OpenWebRX+ admin pages (user `admin`)
+
+`secrets.env` is ignored by git. Wi-Fi country (`DE`), SSID and channel are
+set at the top of `install.sh`; change them there if needed.
+
+### 5. Run the install (on the PC, from the repo folder)
+
+    ssh user@198.51.100.200 'sudo apt update && sudo apt full-upgrade -y'
+    ./deploy.sh 198.51.100.200
+    ssh user@198.51.100.200 sudo reboot
+    ./deploy.sh 198.51.100.200 install-owrx.sh
+
+1. Updates the OS.
+2. Base install: hotspot, RTC, landing / terminal / services pages,
+   watchdog, journal.
+3. Reboot: loads the RTC overlay, Wi-Fi country and any new kernel.
+4. OpenWebRX+ (keep the dongle plugged in).
+
+`deploy.sh` copies the repo (including `secrets.env`) to `~/pi4-openwebrx-plus`
+on the Pi and runs the script there with sudo; it asks for your password if
+sudo needs one. Both scripts are safe to re-run. `install-owrx.sh` writes
+`/var/lib/openwebrx/settings.json` only on the first install.
+
+If the Pi's IP was used by another device before, clear the old key first:
+`ssh-keygen -R 198.51.100.200`.
+
+### 6. Use it
+
+- Join the Wi-Fi network **`raspi88`** with the `HOTSPOT_PSK` password,
+  then open **http://10.42.0.1/** (landing page) in a browser.
+- On the wired network: http://198.51.100.200/
+- OpenWebRX+ is on port **8073**, user `admin` for its settings pages.
+
+To change the hotspot password later, edit `secrets.env` and run
+`./deploy.sh 198.51.100.200` again. To reset the OpenWebRX+ admin
+password: `sudo openwebrx admin resetpassword admin` on the Pi.
+
+### If the Pi does not come up
+
+If the Pi boots but SSH never answers, Imager probably did not write the
+settings: `user-data` on the card is the stock all-comments template, so
+the Pi has no user and SSH is off (it looks dead). **Cause:** Ubuntu's apt
+`rpi-imager` 1.8.5 does not know the Trixie image format
+(`init_format: cloudinit-rpi`) and silently writes nothing. Re-flash with
+Imager 2.x, or fix the card by hand on the PC, card mounted:
+
+- write `user-data` by hand (hostname, `users:` block with `user`, your SSH
+  key and a password hash),
 - `touch bootfs/ssh`,
 - if the card has booted once already, add a NEW `instance-id: <something>` to
   `meta-data`. **Hyphen, not underscore:** NoCloud ignores the stock
   `instance_id:` line (the cache says `nocloud`), and without a new id
   cloud-init will not run user-data again.
-
-## Install (from the desktop)
-
-    cd ~/Repos/pi4-openwebrx-plus
-    cp secrets.env.example secrets.env
-    nano secrets.env
-    ssh-keygen -R 198.51.100.200                  # if the IP had another device
-    ssh-copy-id user@198.51.100.200
-    ssh user@198.51.100.200 'sudo apt update && sudo apt full-upgrade -y'
-    ./deploy.sh 198.51.100.200                    # base: hotspot, RTC, pages
-    ssh user@198.51.100.200 sudo reboot           # RTC overlay, Wi-Fi country, new kernel
-    ./deploy.sh 198.51.100.200 install-owrx.sh    # OpenWebRX+ (dongle plugged in)
-
-One reboot after the base install covers everything (a kernel from the
-upgrade, the RTC overlay, Wi-Fi country, watchdog). Passwords live only in
-`secrets.env` (never in git); the hotspot password (8-63 characters, WPA2)
-changes by editing it and running install.sh again. OpenWebRX+ admin
-password: admin pages, or `sudo openwebrx admin resetpassword admin`.
-
-Both scripts are safe to re-run. `install-owrx.sh` writes
-`/var/lib/openwebrx/settings.json` only on the first install.
 
 ## Web pages
 
