@@ -1,0 +1,61 @@
+#!/bin/bash
+# raspi-rtc — RTC helper for raspi88 (installed as /usr/local/sbin/raspi-rtc)
+#   raspi-rtc load     system time ← RTC, only if the RTC holds a sane time
+#   raspi-rtc save     RTC ← system time, only if NTP is synchronised
+#   raspi-rtc status   print RTC, system time and NTP state
+# The RTC always keeps UTC.
+
+RTC=/dev/rtc0
+SYS=/sys/class/rtc/rtc0/since_epoch
+MIN_EPOCH=1767225600     # 2026-01-01: anything earlier = battery lost / never set
+HWCLOCK=/usr/sbin/hwclock
+
+# journal always; terminal only when interactive (under systemd stdout is
+# the journal too, which would log every line twice)
+log() { [ -t 1 ] && echo "$*"; logger -t raspi-rtc "$*"; }
+
+rtc_epoch() { cat "$SYS" 2>/dev/null || echo 0; }
+# timesyncd's flag file first: dbus/timedated may not be up yet at early boot
+ntp_synced() {
+    [ -e /run/systemd/timesync/synchronized ] ||
+    [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = yes ]
+}
+
+case "${1:-status}" in
+load)
+    [ -e "$RTC" ] || { log "load: no $RTC"; exit 0; }
+    e=$(rtc_epoch)
+    if [ "$e" -lt "$MIN_EPOCH" ]; then
+        log "load: RTC time $(date -u -d "@$e" '+%F %T') UTC is not valid (coin cell?) — not used"
+        exit 0
+    fi
+    if ntp_synced; then
+        log "load: NTP already synchronised — RTC not needed"
+        exit 0
+    fi
+    before=$(date +%s)
+    $HWCLOCK --hctosys --utc && log "load: system time set from RTC (was $(( e - before )) s off)"
+    ;;
+save)
+    [ -e "$RTC" ] || exit 0
+    if ! ntp_synced; then
+        echo "save: NTP not synchronised — RTC left alone"
+        exit 0
+    fi
+    drift=$(( $(rtc_epoch) - $(date +%s) ))
+    $HWCLOCK --systohc --utc && log "save: RTC set from NTP time (RTC was ${drift} s off)"
+    ;;
+status)
+    if [ -e "$RTC" ]; then
+        e=$(rtc_epoch)
+        echo "RTC     $(date -u -d "@$e" '+%F %T') UTC  (offset $(( e - $(date +%s) )) s)"
+        [ "$e" -lt "$MIN_EPOCH" ] && echo "        NOT VALID — needs NTP once (Ethernet with internet)"
+    else
+        echo "RTC     no $RTC"
+    fi
+    echo "System  $(date -u '+%F %T') UTC"
+    echo "NTP     $(timedatectl show -p NTPSynchronized --value 2>/dev/null)"
+    ;;
+*)
+    echo "usage: raspi-rtc load|save|status"; exit 1 ;;
+esac

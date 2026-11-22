@@ -1,0 +1,6 @@
+[Unit]
+Description=Restart OpenWebRX+ after an RTL-SDR was plugged in (raspi88)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/owrx-replug

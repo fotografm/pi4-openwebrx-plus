@@ -1,0 +1,16 @@
+[Unit]
+Description=raspi88 Services Control Server (port 8098)
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Environment=HOME=/home/user
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/home/user/pi4-openwebrx-plus
+ExecStart=/usr/bin/python3 /home/user/pi4-openwebrx-plus/services_server.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

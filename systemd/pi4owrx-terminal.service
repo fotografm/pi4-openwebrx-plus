@@ -1,0 +1,15 @@
+[Unit]
+Description=raspi88 Terminal Server (port 8096)
+After=network.target
+
+[Service]
+Type=simple
+User=user
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/home/user/pi4-openwebrx-plus
+ExecStart=/usr/bin/python3 /home/user/pi4-openwebrx-plus/terminal_server.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

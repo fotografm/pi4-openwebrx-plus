@@ -1,0 +1,12 @@
+[Unit]
+Description=Set system clock from the RTC (raspi88)
+DefaultDependencies=no
+After=dev-rtc0.device
+Before=time-set.target systemd-timesyncd.service
+Wants=time-set.target
+ConditionPathExists=/dev/rtc0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/raspi-rtc load
+RemainAfterExit=yes

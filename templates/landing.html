@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@HOST@ OpenWebRX+</title>
+<link rel="stylesheet" href="/static/raspi-style.css">
+<style>
+body { display:flex; flex-direction:column; align-items:center;
+       padding:24px 16px; gap:20px; min-height:calc(100vh / var(--pz, 1)); }
+
+.page-title {
+    font-size:11px; letter-spacing:6px; text-transform:uppercase;
+    color:var(--muted); text-align:center; width:100%;
+    padding-bottom:6px; border-bottom:1px solid var(--border-dim);
+}
+.page-title span { color:var(--value-green); letter-spacing:2px; font-size:18px;
+                   display:block; margin-bottom:4px; }
+
+#clock { text-align:center; }
+#clock-time { font-size:34px; letter-spacing:3px; color:var(--value-green);
+              font-weight:bold; font-variant-numeric:tabular-nums; }
+#clock-date { font-size:13px; color:var(--value-white); letter-spacing:2px; }
+#clock-src  { font-size:10px; color:var(--muted); letter-spacing:1px; margin-top:3px; }
+
+.badges {
+    display:flex; flex-wrap:wrap; gap:10px; justify-content:center;
+    width:100%; max-width:480px;
+}
+.badge {
+    padding:5px 14px; border-radius:4px; font-size:12px;
+    border:1px solid var(--border-dim); background:var(--panel);
+    color:var(--muted); display:flex; align-items:center; gap:6px;
+}
+.badge .dot { width:8px; height:8px; border-radius:50%; background:#555; flex-shrink:0; }
+.badge.ok   .dot { background:var(--green-bright); box-shadow:0 0 5px var(--green-bright); }
+.badge.warn .dot { background:var(--value-warn); }
+.badge.bad  .dot { background:var(--value-alert); box-shadow:0 0 5px var(--value-alert); }
+.badge .val { color:var(--value-white); font-weight:bold; }
+.badge .lbl { color:var(--muted); }
+
+.big-btn {
+    display:block; width:100%; max-width:480px; padding:22px 16px;
+    background:var(--btn-bg); border:1px solid var(--btn-border);
+    color:var(--btn-label); text-decoration:none; text-align:center;
+    border-radius:6px; cursor:pointer;
+    transition:background 0.15s, border-color 0.15s;
+}
+.big-btn:hover { background:var(--btn-bg-h); border-color:var(--btn-border-h); }
+.big-btn .icon  { font-size:30px; display:block; margin-bottom:6px; }
+.big-btn .label { font-size:16px; letter-spacing:2px; text-transform:uppercase;
+                  color:var(--btn-label); display:block; }
+.big-btn .sub   { font-size:11px; color:var(--btn-sub); margin-top:4px; display:block; }
+
+#grid {
+    display:grid; grid-template-columns:1fr 1fr;
+    gap:12px; width:100%; max-width:480px;
+}
+.grid-btn {
+    padding:18px 10px; text-align:center;
+    background:var(--btn-bg); border:1px solid var(--btn-border);
+    color:var(--btn-label); text-decoration:none;
+    border-radius:6px; cursor:pointer;
+    transition:background 0.15s, border-color 0.15s;
+}
+.grid-btn.wide { grid-column:1 / -1; }
+.grid-btn:hover { background:var(--btn-bg-h); border-color:var(--btn-border-h); }
+.grid-btn .icon  { font-size:22px; display:block; margin-bottom:5px; }
+.grid-btn .label { font-size:13px; letter-spacing:1px; text-transform:uppercase; display:block; }
+.grid-btn .sub   { font-size:10px; color:var(--btn-sub); margin-top:3px; display:block; }
+
+#danger-row {
+    display:flex; gap:12px; width:100%; max-width:480px; margin-top:4px;
+}
+.danger-btn {
+    flex:1; padding:14px 10px; text-align:center;
+    border-radius:6px; border:1px solid var(--red-border);
+    background:#1a0808; color:var(--value-alert); cursor:pointer;
+    font-size:13px; letter-spacing:1px; text-transform:uppercase;
+    font-family:inherit; transition:background 0.15s;
+}
+.danger-btn:hover { background:#2a1010; }
+.reboot-btn { border-color:#664400; background:#1a1000; color:var(--value-warn); }
+.reboot-btn:hover { background:#2a1800; }
+
+#modal-bg {
+    display:none; position:fixed; inset:0;
+    background:rgba(0,0,0,0.75); z-index:100;
+    align-items:center; justify-content:center;
+}
+#modal-bg.show { display:flex; }
+#modal {
+    background:var(--panel); border:1px solid var(--border);
+    padding:28px 32px; border-radius:8px; text-align:center; max-width:340px;
+}
+#modal h2 { color:var(--value-alert); font-size:16px; margin-bottom:12px; }
+#modal p  { color:var(--muted); font-size:13px; margin-bottom:20px; }
+#modal-btns { display:flex; gap:12px; justify-content:center; }
+.modal-cancel  { padding:10px 22px; border:1px solid var(--border);
+                 background:var(--btn-bg); color:var(--btn-label);
+                 border-radius:4px; cursor:pointer; font-size:13px; font-family:inherit; }
+.modal-cancel:hover  { background:var(--btn-bg-h); }
+.modal-confirm { padding:10px 22px; border:1px solid var(--red-border);
+                 background:#2a0808; color:var(--value-alert);
+                 border-radius:4px; cursor:pointer; font-size:13px; font-family:inherit; }
+.modal-confirm:hover { background:#3a1010; }
+.page-title .host { font-size:22px; letter-spacing:2px; }
+.host { color:#66dd66; font-weight:bold; font-size:18px; letter-spacing:1px; text-transform:none; vertical-align:middle; }  /* hostname, same on every page */
+</style>
+</head>
+<body>
+
+<div class="page-title">
+    <span>&#128225; <b class="host">@HOST@</b> OPENWEBRX+</span>
+    Raspberry Pi 4B &middot; RTL-SDR &middot; RTC
+</div>
+
+<div id="clock">
+    <div id="clock-time">--:--:--</div>
+    <div id="clock-date">&mdash;</div>
+    <div id="clock-src">&nbsp;</div>
+</div>
+
+<div class="badges">
+    <div class="badge" id="b-owrx"><div class="dot"></div><span class="lbl">OpenWebRX+</span><span class="val" id="v-owrx">&mdash;</span></div>
+    <div class="badge" id="b-sdr"><div class="dot"></div><span class="lbl">RTL-SDR</span><span class="val" id="v-sdr">&mdash;</span></div>
+    <div class="badge" id="b-rtc"><div class="dot"></div><span class="lbl">RTC</span><span class="val" id="v-rtc">&mdash;</span></div>
+    <div class="badge" id="b-power"><div class="dot"></div><span class="lbl">Power</span><span class="val" id="v-power">&mdash;</span></div>
+    <div class="badge" id="b-inet"><div class="dot"></div><span class="lbl">Internet</span><span class="val" id="v-inet">&mdash;</span></div>
+    <div class="badge"><span class="lbl">Hotspot clients</span><span class="val" id="v-clients">&mdash;</span></div>
+    <div class="badge"><span class="lbl">Ethernet</span><span class="val" id="v-eth">&mdash;</span></div>
+</div>
+
+<div id="grid">
+    <a href="#" onclick="openPort(8073,'/');return false;" class="grid-btn wide">
+        <span class="icon">&#127754;</span>
+        <span class="label">OpenWebRX+</span>
+        <span class="sub">RTL-SDR waterfall &middot; port 8073</span>
+    </a>
+    <a href="#" onclick="openPort(8096,'/');return false;" class="grid-btn">
+        <span class="icon">&#x2328;</span>
+        <span class="label">Terminal</span>
+        <span class="sub">Shell access</span>
+    </a>
+    <a href="#" onclick="openPort(8098,'/');return false;" class="grid-btn">
+        <span class="icon">&#9881;</span>
+        <span class="label">Services</span>
+        <span class="sub">Start / stop / restart</span>
+    </a>
+</div>
+
+<div class="badges">
+    <div class="badge"><span class="lbl">Uptime</span><span class="val" id="si-uptime">&mdash;</span></div>
+    <div class="badge"><span class="lbl">CPU</span><span class="val" id="si-cpu">&mdash;</span></div>
+    <div class="badge"><span class="lbl">Temp</span><span class="val" id="si-temp">&mdash;</span></div>
+    <div class="badge"><span class="lbl">RAM</span><span class="val" id="si-ram">&mdash;</span></div>
+    <div class="badge"><span class="lbl">Disk</span><span class="val" id="si-disk">&mdash;</span></div>
+</div>
+
+<div id="danger-row">
+    <button class="reboot-btn danger-btn" onclick="confirmAction('reboot')">&#128260; Restart</button>
+    <button class="danger-btn" onclick="confirmAction('shutdown')">&#128308; Power off</button>
+</div>
+
+<div id="modal-bg">
+    <div id="modal">
+        <h2 id="modal-title">Confirm</h2>
+        <p id="modal-msg">Are you sure?</p>
+        <div id="modal-btns">
+            <button class="modal-cancel" onclick="closeModal()">Cancel</button>
+            <button class="modal-confirm" id="modal-ok">Confirm</button>
+        </div>
+    </div>
+</div>
+
+<script>
+'use strict';
+var API_SERVICES = 'http://' + location.hostname + ':8098';
+
+function openPort(port, path) {
+    window.open('http://' + location.hostname + ':' + port + path, '_blank');
+}
+
+function setBadge(id, cls, text) {
+    document.getElementById('b-' + id).className = 'badge ' + cls;
+    document.getElementById('v-' + id).textContent = text;
+}
+
+// ── Clock: shows the Pi's time, ticking locally between polls ──────────────
+var piOffset = null;   // Pi epoch minus browser epoch, ms
+var clockSrc = '';
+function tickClock() {
+    if (piOffset === null) return;
+    var d = new Date(Date.now() + piOffset);
+    document.getElementById('clock-time').textContent = d.toLocaleTimeString('en-GB');
+    document.getElementById('clock-date').textContent =
+        d.toLocaleDateString('en-GB', {weekday:'short', day:'2-digit', month:'short', year:'numeric'});
+    document.getElementById('clock-src').textContent = clockSrc;
+}
+
+// Clock trust: NTP > RTC > this browser. The Pi only takes the browser's
+// time when NTP is not synced AND the RTC is missing or invalid.
+function syncTime() {
+    fetch(API_SERVICES + '/api/timesync', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({epoch_ms: Date.now()}),
+    }).then(function(r){ return r.json(); }).then(function(d) {
+        if (d.action === 'set') clockSrc = 'clock set from this device (no NTP, no valid RTC; was ' + d.drift_s + ' s off)';
+        updateSysinfo();
+    }).catch(function() {});
+}
+
+function updateSysinfo() {
+    var t0 = Date.now();
+    fetch('/api/sysinfo').then(function(r) { return r.json(); }).then(function(s) {
+        piOffset = s.epoch_ms - (t0 + Date.now()) / 2;
+        if (clockSrc.indexOf('set from') !== 0)
+            clockSrc = s.ntp_synced ? 'clock: NTP synchronised'
+                     : s.rtc_valid ? 'clock: from RTC (no NTP)'
+                     : 'clock: NOT SET \u2014 no NTP, no valid RTC';
+        tickClock();
+
+        document.getElementById('si-uptime').textContent = s.uptime || '—';
+        document.getElementById('si-cpu').textContent = s.cpu_pct + '%';
+        document.getElementById('si-temp').textContent =
+            (s.cpu_temp !== null && s.cpu_temp !== undefined) ? s.cpu_temp + '°C' : '—';
+        document.getElementById('si-ram').textContent = s.ram_used_mb + ' / ' + s.ram_total_mb + ' MB';
+        document.getElementById('si-disk').textContent =
+            (s.disk_used_mb / 1024).toFixed(1) + ' / ' + (s.disk_total_mb / 1024).toFixed(1) + ' GB';
+        document.getElementById('v-clients').textContent = s.hotspot_clients;
+        document.getElementById('v-eth').textContent = s.eth_ip || 'none';
+
+        if (!s.rtc_present)      setBadge('rtc', 'bad',  'NOT FOUND');
+        else if (!s.rtc_valid)   setBadge('rtc', 'bad',  'NOT SET');
+        else setBadge('rtc', Math.abs(s.rtc_offset_s) > 5 ? 'warn' : 'ok',
+                      (s.rtc_offset_s >= 0 ? '+' : '') + s.rtc_offset_s + ' s');
+
+        if (s.throttled === null || s.throttled === undefined) setBadge('power', '', '?');
+        else if (s.throttled & 0x1)     setBadge('power', 'bad',  'UNDERVOLT');
+        else if (s.throttled & 0x10000) setBadge('power', 'warn', 'LOW SINCE BOOT');
+        else                            setBadge('power', 'ok',   'OK');
+    }).catch(function() {});
+}
+
+function svcBadge(id, state) {
+    setBadge(id, state === 'active' ? 'ok' : state === 'failed' ? 'bad' : 'warn', state.toUpperCase());
+}
+
+function updateStatus() {
+    fetch('/api/status').then(function(r) { return r.json(); }).then(function(d) {
+        svcBadge('owrx', d.openwebrx);
+        if (d.sdr) setBadge('sdr', 'ok', d.sdr);
+        else       setBadge('sdr', 'bad', 'NOT PLUGGED IN');
+        setBadge('inet', d.internet ? 'ok' : 'warn', d.internet ? 'VIA ETHERNET' : 'NONE');
+    }).catch(function() {});
+}
+
+// ── Power modal ────────────────────────────────────────────────────────────
+var _pendingAction = null;
+function confirmAction(action) {
+    _pendingAction = action;
+    var isShutdown = action === 'shutdown';
+    document.getElementById('modal-title').textContent =
+        isShutdown ? '🔴 Power off' : '🔄 Restart';
+    document.getElementById('modal-msg').textContent = isShutdown
+        ? 'This will power off @HOST@. Wait until the green LED stops flashing before removing power.'
+        : 'This will restart @HOST@. The hotspot drops for about a minute.';
+    document.getElementById('modal-ok').textContent = isShutdown ? 'Power off' : 'Restart';
+    document.getElementById('modal-bg').classList.add('show');
+}
+function closeModal() {
+    document.getElementById('modal-bg').classList.remove('show');
+    _pendingAction = null;
+}
+document.getElementById('modal-ok').onclick = function() {
+    if (!_pendingAction) return;
+    fetch(API_SERVICES + '/api/' + _pendingAction, { method: 'POST' }).catch(function() {});
+    closeModal();
+};
+
+syncTime();
+updateSysinfo();
+updateStatus();
+setInterval(tickClock, 1000);
+setInterval(updateSysinfo, 15000);
+setInterval(updateStatus, 5000);
+</script>
+<script src="/static/textsize.js"></script>
+</body>
+</html>

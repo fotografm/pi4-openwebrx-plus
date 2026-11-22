@@ -1,0 +1,7 @@
+[Unit]
+Description=Write NTP time to the RTC (only when NTP is synchronised)
+ConditionPathExists=/dev/rtc0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/raspi-rtc save

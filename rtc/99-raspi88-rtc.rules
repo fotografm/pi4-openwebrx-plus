@@ -1,0 +1,2 @@
+# raspi88: when the RTC driver registers rtc0, load system time from it
+ACTION=="add", SUBSYSTEM=="rtc", KERNEL=="rtc0", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rtc-hctosys.service"

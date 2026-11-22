@@ -1,0 +1,53 @@
+{
+    "version": 8,
+    "receiver_name": "raspi88",
+    "receiver_location": "mobile",
+    "receiver_asl": 200,
+    "receiver_admin": "example@example.com",
+    "receiver_country": "DE",
+    "bandplan_region": 1,
+    "receiver_gps": {
+        "lat": 48.180149572585115,
+        "lon": 11.585852111604312
+    },
+    "gps_updates": false,
+    "session_timeout": 0,
+    "allow_center_freq_changes": false,
+    "services_enabled": false,
+    "pskreporter_enabled": false,
+    "wsprnet_enabled": false,
+    "aprs_igate_enabled": false,
+    "mqtt_enabled": false,
+    "sdrs": {
+        "rtlsdr": {
+            "name": "RTL-SDR",
+            "type": "rtl_sdr",
+            "ppm": 0,
+            "always-on": false,
+            "bias_tee": false,
+            "profiles": {
+                "50": {
+                    "name": "50",
+                    "center_freq": 50020000,
+                    "samp_rate": 1000000,
+                    "start_freq": 49850000,
+                    "start_mod": "nfm",
+                    "tuning_step": 5000,
+                    "rf_gain": 29.7,
+                    "bias_tee": false
+                },
+                "5a16a9eb-2111-4be6-bbb4-5489630c4a2f": {
+                    "name": "869",
+                    "center_freq": 869500000,
+                    "samp_rate": 2000000,
+                    "start_freq": 869525000,
+                    "start_mod": "am",
+                    "tuning_step": 100,
+                    "rf_gain": "auto",
+                    "bias_tee": false
+                }
+            }
+        }
+    },
+    "bot_ban_enabled": false
+}

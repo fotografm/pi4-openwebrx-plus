@@ -1,0 +1,20 @@
+#!/bin/bash
+# owrx-replug — restart OpenWebRX+ after an RTL-SDR was plugged in.
+# Started by udev (99-raspi88-rtlsdr-replug.rules) via owrx-replug.service.
+# Installed as /usr/local/sbin/owrx-replug.
+log() { logger -t owrx-replug "$*"; }
+
+# At boot udev "adds" the dongle too; openwebrx starts on its own then.
+up=$(cut -d. -f1 /proc/uptime)
+if [ "$up" -lt 90 ]; then
+    log "dongle seen during boot (uptime ${up}s) — nothing to do"
+    exit 0
+fi
+# Stopped on the Services page = leave it stopped.
+if ! systemctl is-active --quiet openwebrx; then
+    log "dongle plugged in, openwebrx is not running — left alone"
+    exit 0
+fi
+sleep 3      # let the dongle settle (and catch a wobbly plug)
+log "dongle plugged in — restarting openwebrx"
+systemctl restart openwebrx

@@ -1,0 +1,5 @@
+# raspi88: an RTL-SDR (0bda:2838 / 0bda:2832) was plugged in -> owrx-replug.service
+# restarts OpenWebRX+. A source that failed when its dongle was pulled is never
+# retried by OpenWebRX+ itself; a restart picks up the new or replugged dongle.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2838", TAG+="systemd", ENV{SYSTEMD_WANTS}+="owrx-replug.service"
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="2832", TAG+="systemd", ENV{SYSTEMD_WANTS}+="owrx-replug.service"
