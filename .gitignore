@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 secrets.env
+
+# site addresses, never in git
+site.env

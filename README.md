@@ -227,3 +227,11 @@ Order of trust: **NTP > RTC > browser.**
     cd ~/pi4-openwebrx-plus && wget -qO- https://github.com/fotografm/pi4-openwebrx-plus/archive/refs/heads/main.tar.gz | tar xz --strip-components=1
 
 `secrets.env` is not in the repo; the copy already on the Pi stays.
+
+## Site addresses
+
+No real IP addresses are kept in this repository: the examples use the
+documentation ranges 192.0.2.x / 198.51.100.x / 203.0.113.x. Give your own
+addresses on the command line, or copy `site.env.example` to `site.env` next
+to the scripts and fill it in once. `site.env` is listed in `.gitignore`, so it
+never ends up in git.
