@@ -1,8 +1,11 @@
 # pi4-openwebrx-plus (raspi88)
 
-OpenWebRX+ in a box: Raspberry Pi 4B in a metal case, RTL-SDR dongle, RTC
-module. The Pi serves its own 2.4 GHz Wi-Fi hotspot; a laptop joins it and
-uses the browser as the terminal. Ethernet is for programming and, when it
+Raspberry Pi 4 Statistical Spectrum Analyser and Signal Recorder with RTL-SDR
+and Wi-Fi hotspot: a Raspberry Pi 4B in a metal case with an RTL-SDR dongle and
+an RTC module. OpenWebRX+ runs the dongle; the statistical spectrum recorder
+(port 8200) shares its samples, finds every signal in a band, gives its exact
+carrier frequency and records it. The Pi serves its own 2.4 GHz Wi-Fi hotspot;
+a laptop joins it and uses the browser as the terminal. Ethernet is for programming and, when it
 has internet, passthrough for hotspot clients.
 
 ## Hardware / OS
@@ -319,7 +322,7 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
   cancelled by a band switch, gain change or floor jump. Scan with the antenna
   connected and at the gain you use.
 - **Recording** (own process `rec49_rec.py`, so it has its own core):
-  - **Recording ON/OFF button** on the live page (red = on, amber = off), for
+  - **Recording ON/OFF button** on the live page (green = on, like Sound on; amber = off), for
     everyone, saved as `record` in the settings file so it survives restarts.
     **Off:** signals are still detected, logged and shown, and the live sound still
     plays (the slots keep demodulating, shown as "listen" and a green marker), but no
