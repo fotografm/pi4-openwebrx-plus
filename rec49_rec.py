@@ -13,6 +13,8 @@ The detector (rec49_server.py) sends, over one pipe, in order:
   ('part', slot, meta)         close the current 5-minute part, go on in the next
   ('stop', slot, meta, keep)   close the recording; keep=False deletes it (too short)
   ('quit',)
+info['save'] False (recording switched off on the live page): the slot is demodulated for
+the live sound only, no file is written.
 Each recording starts pre_s seconds in the past (taken from the channelizer's ring),
 is demodulated by rec49_dsp and piped into lame. A finished part goes into
 rec49_store (index, daily.mp3).
@@ -55,9 +57,13 @@ class Recording:
         self.day = None
         self.proc = None
         self.tmp = None
+        self.save = info.get('save', True)      # False = recording switched off: listen only
 
     def _open(self, t0):
         self.t_part = t0
+        self.samples = 0
+        if not self.save:                       # demodulated for live sound, no file
+            return
         if self.day is None:
             self.day = time.strftime('%Y-%m-%d', time.localtime(t0))
         dd = store.day_dir(self.band, self.day)

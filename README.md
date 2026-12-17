@@ -301,7 +301,7 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
     over the signal's life.
 - **Page:** heading "STATISTICAL SPECTRUM RECORDER"; state (RUNNING /
   SWITCHING / SETTING GAIN / WARMUP / PAUSED / NO SDR), floor, band dropdown,
-  gain dropdown, CPU; **Sound on/off + volume** (live sound of the signals
+  gain dropdown, CPU; **Recording ON/OFF** (see Recording); **Sound on/off + volume** (live sound of the signals
   being recorded, see below); **ADC clip %** (samples at the dongle's 8-bit full scale,
   worst of the last second; amber from 0.01 %, red from 1 %: a strong local
   signal is clipping the ADC, lower the gain if it stays high); 200 bars of 1 kHz (`bar_hz`; strongest bin in each, coloured by SNR,
@@ -319,6 +319,13 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
   cancelled by a band switch, gain change or floor jump. Scan with the antenna
   connected and at the gain you use.
 - **Recording** (own process `rec49_rec.py`, so it has its own core):
+  - **Recording ON/OFF button** on the live page (red = on, amber = off), for
+    everyone, saved as `record` in the settings file so it survives restarts.
+    **Off:** signals are still detected, logged and shown, and the live sound still
+    plays (the slots keep demodulating, shown as "listen" and a green marker), but no
+    MP3 is written. Switching closes what is running (a recording made so far is
+    kept if 1 s or longer); a signal already on when it is switched back on is not
+    picked up until it starts again. Disk under 2 GB works the same way (listen only).
   - The detector keeps the last moments of raw samples. A new signal gets one of
     **3 slots**; its recording starts **0.1 s before** the detection (`pre_s`;
     1 s gave about 1.5 s of hiss in front of every recording).
@@ -470,6 +477,9 @@ How it got to this design (December 2026), for anyone changing it:
   **deliberately not copied**, so recordings keep the real modulation level.
 - **Pre-roll 0.1 s,** not 1-2 s: detection takes 0.25 s, so a long pre-roll only
   adds hiss in front of every recording.
+- **Recording is a switch, not a requirement.** Watching and listening without
+  filling the disk is useful (testing, a known busy band), so recording off keeps
+  the slots running for the live sound and only stops writing.
 - **Live sound gated by the detector,** not by a squelch on the audio: the detector
   already knows when each carrier is on, so no hiss and no extra threshold to set.
 - **Test with the real thing.** Every DSP bug here passed synthetic tests and only

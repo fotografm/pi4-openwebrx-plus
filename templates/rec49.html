@@ -34,6 +34,8 @@ body { padding:16px; display:flex; flex-direction:column; align-items:center; ga
 #s-clip.warn { color:#1a1000; background:var(--value-warn); border-color:var(--value-warn); }
 #s-clip.bad  { color:#1a0808; background:#ff6666; border-color:#ff6666; }
 #s-clip.warn b, #s-clip.bad b { color:inherit; }
+#recbtn.on { color:#1a0808; background:#ff6666; border-color:#ff6666; }
+#recbtn.off { color:#1a1000; background:var(--value-warn); border-color:var(--value-warn); }
 #sndbtn.on { color:#081a08; background:#66dd66; border-color:#66dd66; }
 #sndbtn.wait { color:#1a1000; background:var(--value-warn); border-color:var(--value-warn); }
 #vol { width:90px; vertical-align:middle; accent-color:#66dd66; }
@@ -84,6 +86,7 @@ td.x { cursor:pointer; color:var(--value-alert); text-align:center; }
     <span class="chip">CPU <b id="s-cpu">&mdash;</b> %</span>
     <span class="chip">Dropped <b id="s-drop">&mdash;</b></span>
     <span class="chip" id="s-clip" title="Samples at the dongle's full scale (8-bit ADC), worst of the last second. Over 0 = something is strong enough to clip the ADC: lower the gain if it stays high (a strong local transmitter then makes false signals across the band).">ADC clip <b id="s-clipv">&mdash;</b> %</span>
+    <button class="chip" id="recbtn" title="Recording on/off for everyone (kept over restarts). Off: signals are still detected, logged and shown, and the live sound still plays, but no MP3 is saved.">&mdash;</button>
     <span class="chip" id="s-rec" title="recordings running / recording slots">REC <b id="s-recn">&mdash;</b></span>
     <span class="chip" title="Live sound: the signals being recorded, mixed (silent when there is none). About 0.5 s behind."><button class="chip" id="sndbtn" style="border:none;padding:0 4px">&#128263; Sound off</button> <input type="range" id="vol" min="0" max="200" step="5" title="Volume"></span>
     <a class="chip" id="reclink" href="#" style="text-decoration:none;color:var(--value-white)">&#127897; Recordings</a>
@@ -213,7 +216,7 @@ function drawBars(m) {
     (m.signals || []).forEach(function (s) {
         if (!s.rec) return;
         var px = L + pw * (s.f - m.lo) / span;
-        ctx.fillStyle = '#ff4444';
+        ctx.fillStyle = s.listen ? '#66dd66' : '#ff4444';
         ctx.beginPath(); ctx.moveTo(px - 6 * d, T); ctx.lineTo(px + 6 * d, T); ctx.lineTo(px, T + 9 * d); ctx.fill();
     });
     cb._geo = {L: L, pw: pw, lo: m.lo, hi: m.hi, n: n};
@@ -264,7 +267,8 @@ function tables(m) {
         h += '<tr><td class="f">' + fmtMHz(s.f) + '</td><td>' + fmtMHz(s.f_now) + '</td><td' +
              (s.quiet ? ' class="q"' : '') + '>' + s.snr.toFixed(1) + '</td><td>' + s.snr_max.toFixed(1) +
              '</td><td>' + s.dur.toFixed(1) + '</td>' +
-             (s.rec ? '<td class="rec">REC' + (s.rec > 1 ? ' p' + s.rec : '') + '</td>' :
+             (s.rec && s.listen ? '<td class="q" title="recording is off: live sound only, not saved">listen</td>' :
+              s.rec ? '<td class="rec">REC' + (s.rec > 1 ? ' p' + s.rec : '') + '</td>' :
               s.overload ? '<td class="q" title="started 40 dB or more under a 60 dB+ signal: most likely an overload product, not recorded">overload</td>' :
               s.capped ? '<td class="q" title="recorded the maximum parts: logged only until gone 60 s">capped</td>' :
               '<td class="q">&ndash;</td>') + '</tr>';
@@ -366,7 +370,12 @@ function onMsg(m) {
     var cp = m.clip_pct || 0;
     setText('s-clipv', cp === 0 ? '0' : cp < 0.1 ? cp.toFixed(3) : cp < 10 ? cp.toFixed(1) : cp.toFixed(0));
     document.getElementById('s-clip').className = 'chip' + (cp >= 1 ? ' bad' : cp >= 0.01 ? ' warn' : '');
-    setText('s-recn', (m.rec_busy || 0) + '/' + (m.rec_slots || 0));
+    setText('s-recn', m.record === false ? 'off' : (m.rec_busy || 0) + '/' + (m.rec_slots || 0));
+    if (m.record !== undefined) {
+        recOn = m.record;
+        recbtn.innerHTML = recOn ? '&#9679; Recording ON' : '&#9675; Recording OFF';
+        recbtn.className = 'chip ' + (recOn ? 'on' : 'off');
+    }
     document.getElementById('s-rec').className = 'chip' + (m.rec_busy ? ' on' : '');
     setText('barkhz', (m.bar_hz / 1000).toString());
     drawBars(m); drawWf(m); tables(m); calibration(m);
@@ -461,6 +470,12 @@ cb.addEventListener('mousemove', function (e) {
             (bd ? ' · birdie ' + fmtMHz(bd[0]) + ', floor raised ' + (bd[2] + (last.birdie_margin_db || 0)).toFixed(1) + ' dB' : ''));
 });
 cb.addEventListener('mouseleave', function () { setText('hover', ' '); });
+
+// ── recording on/off (for everyone, kept over restarts)
+var recOn = true, recbtn = document.getElementById('recbtn');
+recbtn.addEventListener('click', function () {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: 'record', on: !recOn}));
+});
 
 // ── live sound: 12 kS/s int16 blocks from the recorder, only while a recorded signal is on
 var actx = null, gnode = null, playT = 0;

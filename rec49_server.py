@@ -127,6 +127,13 @@ def load_settings():
     return s
 
 
+def save_record(on):
+    """Write the recording on/off switch into the user settings file (kept over restarts)."""
+    cur = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else {}
+    cur['record'] = bool(on)
+    return write_settings(cur)
+
+
 def save_birdies(bid, lst):
     """Write a band's birdie list into the user settings file (old file kept as .bak)."""
     cur = json.loads(SETTINGS.read_text()) if SETTINGS.exists() else json.loads(DEFAULTS.read_text())
@@ -136,6 +143,10 @@ def save_birdies(bid, lst):
     if band is None:
         return f'band {bid} is not in {SETTINGS}'
     band['birdies'] = lst
+    return write_settings(cur)
+
+
+def write_settings(cur):
     SETTINGS.parent.mkdir(parents=True, exist_ok=True)
     if SETTINGS.exists():
         (SETTINGS.parent / (SETTINGS.name + '.bak')).write_text(SETTINGS.read_text())
@@ -207,6 +218,7 @@ class Signal:
         self.relearn = False                   # judged a shape error: relearn under it until it ends
         self.overload = False                  # started 40 dB+ under a 60 dB+ signal: not recorded
         self.rec_f = None                      # frequency the recording channel is centred on
+        self.listen = False                    # slot runs for the live sound only (recording off)
 
     def update(self, t, f, snr):
         self.last = t
@@ -226,6 +238,7 @@ class Signal:
                 'snr': round(self.snr_now, 1), 'snr_max': round(self.snr_max, 1),
                 'dur': round(t - self.t0 + row_s, 1), 'quiet': self.last < t,
                 'rec': self.part if self.slot is not None else 0, 'capped': self.capped,
+                'listen': self.listen and self.slot is not None,
                 'overload': self.overload}
 
     def summary(self, row_s):
@@ -326,6 +339,7 @@ class Engine:
         self.cpu = 0.0
         # recording
         self.audio_out = None                  # set by the web part: live audio to listeners
+        self.rec_switch = False                # recording on/off changed (worker closes slots)
         self.n_in = 0                          # samples taken from the tap (live-audio gate clock)
         self.row_n = 0                         # sample count at the end of the current row
         self.link = RecLink(on_audio=lambda b: self.audio_out and self.audio_out(b))
@@ -634,6 +648,9 @@ class Engine:
                 print('RUNNING', flush=True)
             self.state, self.reason = state, reason
             g = self.geo
+            if self.rec_switch:                # recording switched on/off: close what runs now
+                self.rec_switch = False
+                self.reset_rec()
             if self.rewarm:                    # gain changed: warm up again at the new level
                 self.rewarm = False
                 self.scan_cancel('gain changed')
@@ -841,7 +858,10 @@ class Engine:
                 'signals': sigs, 'recent': list(self.recent)[:RECENT_MAX],
                 'cpu': round(self.cpu, 1), 'dropped': self.dropped, 'bin_hz': round(g['bin_hz'], 1),
                 'clip_pct': round(max(self.clip), 3) if self.clip else 0.0,
-                'rec_busy': len(self.slot_sig), 'rec_slots': self.c['rec_slots'], 'rec_note': self.rec_note,
+                'rec_busy': sum(1 for x in self.signals.values() if x.slot is not None and not x.listen),
+                'rec_slots': self.c['rec_slots'], 'record': bool(self.c.get('record', True)),
+                'rec_note': self.rec_note if self.c.get('record', True) else
+                            'recording OFF: watching and live sound only, nothing is saved',
                 'birdies': self.band.get('birdies', []),
                 'birdie_margin_db': self.c['birdie_margin_db'], 'scan': self.scan_live()}
 
@@ -874,8 +894,10 @@ class Engine:
 
     def rec_start(self, sig, t):
         c, g = self.c, self.geo
-        if sig.capped or sig.overload or not self.disk_ok or not c.get('record', True) or getattr(self, 'closing', False):
+        if sig.capped or sig.overload or getattr(self, 'closing', False):
             return
+        # recording switched off or disk full: the slot still runs, for the live sound only
+        save = bool(c.get('record', True)) and self.disk_ok
         free = [k for k in range(int(c['rec_slots'])) if k not in self.slot_sig]
         if not free:                           # all busy: take the slot of a long one
             old = [x for x in self.signals.values()
@@ -890,7 +912,7 @@ class Engine:
         info = {'sr': g['sr'], 'shift_hz': sig.f_now / (1.0 + c['ppm'] * 1e-6) - g['cf'],
                 'chan_hz': self.band.get('chan_hz', c['chan_hz']), 'pre_s': c['pre_s'],
                 'band': g['band'], 't': t, 'sig': sig.id, 'kbps': c['mp3_kbps'], 'f': round(sig.f_now),
-                'n_end': self.n_in}
+                'n_end': self.n_in, 'save': save}
         ring = None
         if not self.streaming:
             ring = b''.join(self.ring)
@@ -900,6 +922,7 @@ class Engine:
         self.streaming = True
         sig.slot, sig.part, sig.part_t0, sig.rec_t0 = slot, 1, t, t
         sig.rec_f = sig.f_now
+        sig.listen = not save
         self.slot_sig[slot] = sig.id
 
     def rec_parts(self, t):
@@ -944,7 +967,7 @@ class Engine:
             return
         self.slot_sig.pop(sig.slot, None)
         sig.slot = None
-        sig.parts = sig.part if keep else 0
+        sig.parts = sig.part if keep and not sig.listen else 0
         if not self.slot_sig:
             self.streaming = False
 
@@ -1121,6 +1144,15 @@ async def handle_ws(request):
                 j = json.loads(msg.data)
             except ValueError:
                 continue
+            if j.get('type') == 'record':
+                eng, on = request.app['eng'], bool(j.get('on'))
+                err = await asyncio.get_running_loop().run_in_executor(None, save_record, on)
+                if err is None and on != bool(eng.c.get('record', True)):
+                    eng.c['record'] = on
+                    eng.rec_switch = True
+                    print(f'recording switched {"ON" if on else "OFF"} on the live page', flush=True)
+                if err:
+                    await ws.send_str(json.dumps({'type': 'error', 'error': err}))
             if j.get('type') == 'audio':
                 (LISTEN.add if j.get('on') else LISTEN.discard)(ws)
             if j.get('type') == 'gain':
