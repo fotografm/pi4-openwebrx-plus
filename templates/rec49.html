@@ -507,7 +507,8 @@ sndbtn.addEventListener('click', function () {
     sndTried = false;
     soundOn = !soundOn;
     localStorage.setItem('rec49-sound', soundOn ? '1' : '0');
-    if (soundOn) sndInit(); else playT = 0;
+    if (soundOn) sndInit();
+    else { playT = 0; if (actx) actx.suspend().then(sndShow, sndShow); }   // stops queued audio at once
     sndTell(); sndShow();
 });
 volel.addEventListener('input', function () {

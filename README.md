@@ -214,6 +214,8 @@ Order of trust: **NTP > RTC > browser.**
 
 ## Statistical spectrum recorder (port 8200)
 
+![Live page on PMR446: two signals at 446.044 and 446.181 MHz, bars with peak ticks, waterfall, signals table](docs/recorder-446.png)
+
 Watches one band at a time for any signal, blank carriers included, with no
 judgement about modulation, and reports its exact carrier frequency. Bands:
 
