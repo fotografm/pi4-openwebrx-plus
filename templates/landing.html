@@ -137,6 +137,16 @@ body { display:flex; flex-direction:column; align-items:center;
         <span class="label">OpenWebRX+</span>
         <span class="sub">RTL-SDR waterfall &middot; port 8073</span>
     </a>
+    <a href="#" onclick="openPort(8200,'/');return false;" class="grid-btn wide">
+        <span class="icon">&#128251;</span>
+        <span class="label">Statistical spectrum recorder</span>
+        <span class="sub">Live bins &middot; port 8200</span>
+    </a>
+    <a href="#" onclick="openPort(8200,'/recordings');return false;" class="grid-btn wide">
+        <span class="icon">&#127897;</span>
+        <span class="label">Recordings</span>
+        <span class="sub">Players, daily recording, delete &middot; port 8200</span>
+    </a>
     <a href="#" onclick="openPort(8096,'/');return false;" class="grid-btn">
         <span class="icon">&#x2328;</span>
         <span class="label">Terminal</span>

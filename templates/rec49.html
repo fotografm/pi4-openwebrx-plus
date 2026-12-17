@@ -1,0 +1,542 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@HOST@ Statistical spectrum recorder</title>
+<link rel="stylesheet" href="/static/raspi-style.css">
+<style>
+body { padding:16px; display:flex; flex-direction:column; align-items:center; gap:14px; }
+.wrap { width:100%; max-width:1100px; display:flex; flex-direction:column; gap:14px; }
+.page-title {
+    font-size:11px; letter-spacing:6px; text-transform:uppercase;
+    color:var(--muted); text-align:center; width:100%;
+    padding-bottom:6px; border-bottom:1px solid var(--border-dim);
+}
+.page-title span { color:var(--value-green); letter-spacing:2px; font-size:18px;
+                   display:block; margin-bottom:4px; }
+.host { color:#66dd66; font-weight:bold; font-size:22px; letter-spacing:1px; text-transform:none; vertical-align:middle; }
+
+#status { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.chip { padding:4px 12px; border-radius:4px; font-size:12px; border:1px solid var(--border-dim);
+        background:var(--panel); color:var(--muted); }
+.chip b { color:var(--value-white); }
+#band, #gain { background:var(--input-bg); color:var(--value-green); border:1px solid var(--border);
+        border-radius:3px; font:inherit; font-weight:bold; padding:1px 4px; margin-left:4px; cursor:pointer; }
+#band:focus, #gain:focus { outline:none; border-color:var(--border-focus); }
+#state { font-weight:bold; letter-spacing:1px; }
+#state.run  { color:#08180a; background:var(--green-bright); border-color:var(--green-bright); }
+#state.warm { color:#1a1000; background:var(--value-warn); border-color:var(--value-warn); }
+#state.bad  { color:#1a0808; background:var(--value-alert); border-color:var(--value-alert); }
+#reason { color:var(--value-warn); font-size:12px; }
+#s-rec.on { color:#1a0808; background:#ff6666; border-color:#ff6666; }
+#s-rec.on b { color:#1a0808; }
+#s-clip.warn { color:#1a1000; background:var(--value-warn); border-color:var(--value-warn); }
+#s-clip.bad  { color:#1a0808; background:#ff6666; border-color:#ff6666; }
+#s-clip.warn b, #s-clip.bad b { color:inherit; }
+#sndbtn.on { color:#081a08; background:#66dd66; border-color:#66dd66; }
+#sndbtn.wait { color:#1a1000; background:var(--value-warn); border-color:var(--value-warn); }
+#vol { width:90px; vertical-align:middle; accent-color:#66dd66; }
+td.rec { color:#ff6666; font-weight:bold; }
+#reclink:hover { border-color:var(--border-focus); }
+
+.panel { background:var(--panel); border:1px solid var(--border-dim); border-radius:6px; padding:10px; }
+.panel h2 { margin-bottom:6px; }
+canvas { display:block; width:100%; background:var(--graph-bg); border-radius:4px; }
+#bars { height:260px; }
+#wf { height:150px; }
+#hover { font-size:12px; color:var(--muted); min-height:18px; }
+
+table { width:100%; border-collapse:collapse; font-size:12.5px; }
+th { color:var(--heading); text-align:left; font-weight:normal; border-bottom:1px solid var(--border-dim); padding:3px 6px; }
+td { padding:3px 6px; border-bottom:1px solid #15153a; color:var(--value-white); font-variant-numeric:tabular-nums; }
+td.f { color:var(--value-green); font-weight:bold; }
+td.q { color:var(--muted); }
+.empty { color:var(--dim); font-size:12px; padding:4px 6px; }
+.cols { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+@media (max-width:760px) { .cols { grid-template-columns:1fr; } }
+.note { color:var(--dim); font-size:11px; }
+button.chip { font:inherit; font-size:12px; cursor:pointer; color:var(--value-white); }
+button.chip:hover { border-color:var(--border-focus); }
+button.chip:disabled { cursor:default; color:var(--dim); }
+#calbtn.on { color:#1a0a24; background:#bb88ff; border-color:#bb88ff; }
+#calpanel h3 { color:var(--heading); font-size:12px; font-weight:normal; margin:10px 0 4px; }
+#calpanel .note { margin:4px 0 8px; font-size:12px; color:var(--muted); }
+#cal-prog { color:var(--value-warn); font-size:12px; margin-left:8px; }
+td.bd { color:#bb88ff; font-weight:bold; }
+td.x { cursor:pointer; color:var(--value-alert); text-align:center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="page-title">
+    <span>&#128251; <b class="host">@HOST@</b> STATISTICAL SPECTRUM RECORDER</span>
+    <span id="sub-band">&mdash;</span> &middot; live bins &middot; every signal recorded
+</div>
+
+<div id="status">
+    <span class="chip" id="state">&mdash;</span>
+    <span class="chip">Floor <b id="s-floor">&mdash;</b> dB</span>
+    <span class="chip">Signals <b id="s-n">&mdash;</b></span>
+    <span class="chip">Band <select id="band" title="Switches OpenWebRX+ to this band's profile (moves every OpenWebRX+ listener too)"></select></span>
+    <span class="chip">Gain <select id="gain" title="Saves this gain into the current band's OpenWebRX+ profile (live; every OpenWebRX+ listener hears it)"></select> dB</span>
+    <span class="chip">Bin <b id="s-bin">&mdash;</b> Hz</span>
+    <span class="chip">CPU <b id="s-cpu">&mdash;</b> %</span>
+    <span class="chip">Dropped <b id="s-drop">&mdash;</b></span>
+    <span class="chip" id="s-clip" title="Samples at the dongle's full scale (8-bit ADC), worst of the last second. Over 0 = something is strong enough to clip the ADC: lower the gain if it stays high (a strong local transmitter then makes false signals across the band).">ADC clip <b id="s-clipv">&mdash;</b> %</span>
+    <span class="chip" id="s-rec" title="recordings running / recording slots">REC <b id="s-recn">&mdash;</b></span>
+    <span class="chip" title="Live sound: the signals being recorded, mixed (silent when there is none). About 0.5 s behind."><button class="chip" id="sndbtn" style="border:none;padding:0 4px">&#128263; Sound off</button> <input type="range" id="vol" min="0" max="200" step="5" title="Volume"></span>
+    <a class="chip" id="reclink" href="#" style="text-decoration:none;color:var(--value-white)">&#127897; Recordings</a>
+    <button class="chip" id="calbtn" title="Measure and accept this band's birdies">Calibrate birdies</button>
+    <span id="reason"></span>
+</div>
+
+<div class="panel">
+    <h2>SNR per <span id="barkhz">1</span> kHz (bar = strongest 244 Hz bin in it) &middot; white tick = peak hold &middot; green line = start threshold, orange = end threshold &middot; purple = birdie</h2>
+    <canvas id="bars"></canvas>
+    <div id="hover">&nbsp;</div>
+</div>
+
+<div class="panel">
+    <h2>Waterfall, last 30 s (244 Hz bins, SNR 0&ndash;30 dB)</h2>
+    <canvas id="wf"></canvas>
+</div>
+
+<div class="panel" id="calpanel" style="display:none">
+    <h2>Birdie calibration &middot; <span id="cal-band">&mdash;</span></h2>
+    <div class="note">Antenna connected, ideally with no real transmitters on. The scan measures each
+    244 Hz bin's raw level for 2 minutes (detection and recording carry on). Tick the peaks that are
+    birdies, not real transmitters, and save: each one then gets a floor of its level + <span id="cal-margin">1</span> dB
+    over &plusmn;1 kHz, so the bars there drop to zero and only a signal 6 dB above the birdie starts a recording.
+    Measure at the gain you use: the levels change with gain.</div>
+    <div><button class="chip" id="cal-scan">Scan 2 min</button><span id="cal-prog"></span></div>
+    <h3>Saved birdies (this band)</h3>
+    <table><thead><tr><th>MHz</th><th>&plusmn; kHz</th><th>level dB</th><th>note</th><th>remove</th></tr></thead>
+    <tbody id="t-bird"></tbody></table>
+    <div class="empty" id="e-bird">none</div>
+    <h3>Scan result</h3>
+    <table><thead><tr><th>birdie?</th><th>MHz</th><th>level dB</th><th>present %</th><th>max dB</th><th>width kHz</th><th>drift Hz</th></tr></thead>
+    <tbody id="t-cand"></tbody></table>
+    <div class="empty" id="e-cand">no scan yet</div>
+    <div style="margin-top:8px"><button class="chip" id="cal-save" disabled>Save ticked as birdies</button></div>
+</div>
+
+<div class="cols">
+    <div class="panel">
+        <h2>Signals now</h2>
+        <table><thead><tr><th>MHz</th><th>now MHz</th><th>SNR</th><th>max</th><th>s</th><th>rec</th></tr></thead>
+        <tbody id="t-now"></tbody></table>
+        <div class="empty" id="e-now">none</div>
+    </div>
+    <div class="panel">
+        <h2>Recent signals (logged, &ge; min length)</h2>
+        <table><thead><tr><th>time</th><th>MHz</th><th>s</th><th>max</th><th>mean</th></tr></thead>
+        <tbody id="t-rec"></tbody></table>
+        <div class="empty" id="e-rec">none yet</div>
+    </div>
+</div>
+<div class="note">Red triangle = being recorded. Settings: ~/.config/rec49/settings.json on the Pi (nano), then restart the recorder on the Services page.</div>
+</div>
+
+<script>
+'use strict';
+var WF_ROWS = 120, PEAK_MS = 2000, YMAX = 40;   // peak tick falls back to its bar within PEAK_MS
+var peakT = [];
+var last = null, peak = [], wfData = [];
+var cb = document.getElementById('bars'), cw = document.getElementById('wf');
+
+function fmtMHz(hz) { return (hz / 1e6).toFixed(4); }
+function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+
+function fit(c) {
+    var r = c.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+    var w = Math.max(100, Math.round(r.width * d)), h = Math.max(50, Math.round(r.height * d));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    return d;
+}
+
+function barColour(v, start, end) {
+    if (v >= 20) return '#aaffaa';
+    if (v >= start) return '#66dd66';
+    if (v >= end) return '#ddaa44';
+    return '#4a4a8a';
+}
+
+function drawBars(m) {
+    var d = fit(cb), ctx = cb.getContext('2d'), W = cb.width, H = cb.height;
+    var L = 34 * d, B = 18 * d, T = 6 * d, pw = W - L - 6 * d, ph = H - B - T;
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = (10 * d) + 'px DejaVu Sans Mono, monospace';
+    ctx.fillStyle = css('--graph-axis'); ctx.strokeStyle = css('--graph-grid'); ctx.lineWidth = 1;
+    for (var y = 0; y <= YMAX; y += 10) {
+        var py = T + ph - ph * y / YMAX;
+        ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + pw, py); ctx.stroke();
+        ctx.fillText(y + '', 4 * d, py + 4 * d);
+    }
+    var span = m.hi - m.lo;
+    for (var f = m.lo; f <= m.hi + 1; f += 20000) {
+        var px = L + pw * (f - m.lo) / span;
+        ctx.beginPath(); ctx.moveTo(px, T); ctx.lineTo(px, T + ph); ctx.stroke();
+        var s = (f / 1e6).toFixed(2);
+        ctx.fillText(s, Math.min(px - 14 * d, W - 34 * d), H - 4 * d);
+    }
+    var n = m.bars.length, bw = pw / n;
+    if (peak.length !== n) { peak = m.bars.slice(); peakT = m.bars.map(function () { return 0; }); }
+    var now = performance.now();
+    for (var i = 0; i < n; i++) {
+        var v = Math.max(0, m.bars[i]);
+        if (v >= peak[i]) { peak[i] = v; peakT[i] = now; }
+        var k = Math.max(0, 1 - (now - peakT[i]) / PEAK_MS);   // 1 -> 0 over PEAK_MS
+        var shown = v + (peak[i] - v) * k;
+        if (k === 0) peak[i] = v;
+        var h = ph * Math.min(v, YMAX) / YMAX;
+        ctx.fillStyle = barColour(v, m.start_db, m.end_db);
+        var gap = bw > 6 * d ? 1 : 0;
+        ctx.fillRect(L + i * bw + gap, T + ph - h, Math.max(1, bw - 2 * gap), h);
+        var hp = T + ph - ph * Math.min(shown, YMAX) / YMAX;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(L + i * bw + gap, hp - 1, Math.max(1, bw - 2 * gap), 2 * d);
+    }
+    [[m.start_db, '#66dd66'], [m.end_db, '#ddaa44']].forEach(function (t) {
+        var py = T + ph - ph * t[0] / YMAX;
+        ctx.strokeStyle = t[1]; ctx.setLineDash([5 * d, 4 * d]);
+        ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + pw, py); ctx.stroke();
+        ctx.setLineDash([]);
+    });
+    // purple strip under every accepted birdie
+    (m.birdies || []).forEach(function (b) {
+        var x0 = L + pw * (b[0] - b[1] - m.lo) / span, x1 = L + pw * (b[0] + b[1] - m.lo) / span;
+        ctx.fillStyle = '#bb88ff';
+        ctx.fillRect(Math.max(L, x0), T + ph - 3 * d, Math.max(2, Math.min(L + pw, x1) - Math.max(L, x0)), 3 * d);
+    });
+    // red marker over every signal being recorded
+    (m.signals || []).forEach(function (s) {
+        if (!s.rec) return;
+        var px = L + pw * (s.f - m.lo) / span;
+        ctx.fillStyle = '#ff4444';
+        ctx.beginPath(); ctx.moveTo(px - 6 * d, T); ctx.lineTo(px + 6 * d, T); ctx.lineTo(px, T + 9 * d); ctx.fill();
+    });
+    cb._geo = {L: L, pw: pw, lo: m.lo, hi: m.hi, n: n};
+}
+
+var wfImg = null, wfOff = document.createElement('canvas');
+function wfColour(v) {             // 0..30 dB -> dark blue .. green .. yellow .. white
+    var x = Math.min(1, Math.max(0, v / 30));
+    if (x < 0.1) return [8, 8, 24];
+    if (x < 0.4) { var a = (x - 0.1) / 0.3; return [8, Math.round(40 + 120 * a), Math.round(60 + 40 * a)]; }
+    if (x < 0.7) { var b = (x - 0.4) / 0.3; return [Math.round(100 + 120 * b), 220, 80]; }
+    var c = (x - 0.7) / 0.3; return [255, 255, Math.round(80 + 175 * c)];
+}
+
+function drawWf(m) {
+    wfData.unshift(m.wf);
+    if (wfData.length > WF_ROWS) wfData.length = WF_ROWS;
+    var n = m.wf.length;
+    if (wfOff.width !== n || wfOff.height !== WF_ROWS) { wfOff.width = n; wfOff.height = WF_ROWS; }
+    var ctx = wfOff.getContext('2d');
+    if (!wfImg || wfImg.width !== n) wfImg = ctx.createImageData(n, WF_ROWS);
+    var px = wfImg.data;
+    for (var r = 0; r < WF_ROWS; r++) {
+        var row = wfData[r];
+        for (var i = 0; i < n; i++) {
+            var col = row ? wfColour(row[i]) : [8, 8, 24], o = (r * n + i) * 4;
+            px[o] = col[0]; px[o + 1] = col[1]; px[o + 2] = col[2]; px[o + 3] = 255;
+        }
+    }
+    ctx.putImageData(wfImg, 0, 0);
+    // same horizontal span as the bar graph: bins run from the first to the last
+    // watched bin centre, the bars from lo to hi
+    var d = fit(cw), out = cw.getContext('2d'), g = cb._geo;
+    out.fillStyle = css('--graph-bg'); out.fillRect(0, 0, cw.width, cw.height);
+    if (!g) return;
+    var span = g.hi - g.lo, half = m.bin_hz / 2;
+    var x0 = g.L + g.pw * (m.wf_lo - half - g.lo) / span;
+    var x1 = g.L + g.pw * (m.wf_hi + half - g.lo) / span;
+    out.imageSmoothingEnabled = false;
+    out.drawImage(wfOff, 0, 0, n, WF_ROWS, x0, 0, x1 - x0, cw.height);
+}
+
+function setText(id, v) { document.getElementById(id).textContent = v; }
+
+function tables(m) {
+    var tn = document.getElementById('t-now'), h = '';
+    (m.signals || []).forEach(function (s) {
+        h += '<tr><td class="f">' + fmtMHz(s.f) + '</td><td>' + fmtMHz(s.f_now) + '</td><td' +
+             (s.quiet ? ' class="q"' : '') + '>' + s.snr.toFixed(1) + '</td><td>' + s.snr_max.toFixed(1) +
+             '</td><td>' + s.dur.toFixed(1) + '</td>' +
+             (s.rec ? '<td class="rec">REC' + (s.rec > 1 ? ' p' + s.rec : '') + '</td>' :
+              s.overload ? '<td class="q" title="started 40 dB or more under a 60 dB+ signal: most likely an overload product, not recorded">overload</td>' :
+              s.capped ? '<td class="q" title="recorded the maximum parts: logged only until gone 60 s">capped</td>' :
+              '<td class="q">&ndash;</td>') + '</tr>';
+    });
+    tn.innerHTML = h;
+    document.getElementById('e-now').style.display = h ? 'none' : '';
+    var tr = document.getElementById('t-rec'), r = '';
+    (m.recent || []).filter(function (s) { return (s.band || '49') === m.band; }).forEach(function (s) {
+        r += '<tr><td>' + s.time.slice(11) + '</td><td class="f">' + fmtMHz(s.f) + '</td><td>' + s.dur.toFixed(1) +
+             '</td><td>' + s.snr_max.toFixed(1) + '</td><td>' + s.snr_mean.toFixed(1) + '</td></tr>';
+    });
+    tr.innerHTML = r;
+    document.getElementById('e-rec').style.display = r ? 'none' : '';
+}
+
+// ── band dropdown: picking a band asks the server to switch OpenWebRX+'s profile ──
+var bandSel = document.getElementById('band'), bandKey = '', shownBand = null;
+function fillBands(m) {
+    var want = m.pending || m.band || '';
+    var key = JSON.stringify(m.bands || []) + '|' + (m.band ? '' : (m.profile || '?'));
+    if (key !== bandKey) {
+        bandKey = key;
+        var h = '';
+        if (!m.band) h += '<option value="">profile ' + (m.profile || '?') + ' (no band)</option>';
+        (m.bands || []).forEach(function (b) { h += '<option value="' + b.id + '">' + b.name + '</option>'; });
+        bandSel.innerHTML = h;
+    }
+    if (document.activeElement !== bandSel) bandSel.value = want;
+    var b = (m.bands || []).filter(function (x) { return x.id === m.band; })[0];
+    document.getElementById('sub-band').textContent = b ? b.name : 'no band';
+}
+bandSel.addEventListener('change', function () {
+    if (!bandSel.value || !ws || ws.readyState !== 1) return;
+    ws.send(JSON.stringify({type: 'band', id: bandSel.value}));
+    var st = document.getElementById('state');
+    st.textContent = 'SWITCHING'; st.className = 'chip warm';
+    setText('reason', 'asking OpenWebRX+ to switch profile');
+    bandSel.blur();
+});
+
+// ── gain dropdown: picking a step saves it into the band's OpenWebRX+ profile ──
+var gainSel = document.getElementById('gain'), gainKey = '', gainBusy = false;
+function nearestGain(gains, v) {
+    var best = gains[0];
+    gains.forEach(function (g) { if (Math.abs(g - v) < Math.abs(best - v)) best = g; });
+    return best;
+}
+function fillGain(m) {
+    if (!m.gains) return;
+    var key = m.gains.join(',');
+    if (key !== gainKey) {
+        gainKey = key;
+        gainSel.innerHTML = m.gains.map(function (g) {
+            return '<option value="' + g + '">' + g.toFixed(1) + '</option>'; }).join('');
+    }
+    gainSel.disabled = !m.band || gainBusy;
+    if (!gainBusy && document.activeElement !== gainSel && typeof m.gain_db === 'number')
+        gainSel.value = String(nearestGain(m.gains, m.gain_db));
+}
+gainSel.addEventListener('change', function () {
+    if (!ws || ws.readyState !== 1) return;
+    gainBusy = true; gainSel.disabled = true;
+    ws.send(JSON.stringify({type: 'gain', value: parseFloat(gainSel.value)}));
+    var st = document.getElementById('state');
+    st.textContent = 'SETTING GAIN'; st.className = 'chip warm';
+    setText('reason', 'saving ' + gainSel.value + ' dB into the OpenWebRX+ profile');
+    gainSel.blur();
+});
+
+function onMsg(m) {
+    if (m.type === 'error') { setText('reason', m.error); return; }
+    if (m.type === 'birdies') {
+        calBusy = false;
+        setText('cal-prog', m.ok ? 'saved' : m.error);
+        return;
+    }
+    if (m.type === 'gain') {
+        gainBusy = false;
+        setText('reason', m.ok ? 'gain saved, warming up at the new level' : m.error);
+        return;
+    }
+    var st = document.getElementById('state');
+    st.textContent = m.pending && m.pending !== m.band ? 'SWITCHING' : m.state;
+    st.className = 'chip ' + (st.textContent === 'RUNNING' ? 'run' :
+                              (st.textContent === 'WARMUP' || st.textContent === 'SWITCHING') ? 'warm' : 'bad');
+    setText('reason', m.reason || m.rec_note || '');
+    if (m.bands) fillBands(m);
+    fillGain(m);
+    if (!m.bars) { setText('s-n', '0'); return; }
+    if (m.band !== shownBand) {           // new band: clear peak hold and waterfall
+        shownBand = m.band; peak = []; peakT = []; wfData = [];
+    }
+    last = m;
+    setText('s-floor', m.floor_db.toFixed(1));
+    setText('s-n', (m.signals || []).length);
+    setText('s-bin', m.bin_hz);
+    setText('s-cpu', m.cpu);
+    setText('s-drop', m.dropped);
+    var cp = m.clip_pct || 0;
+    setText('s-clipv', cp === 0 ? '0' : cp < 0.1 ? cp.toFixed(3) : cp < 10 ? cp.toFixed(1) : cp.toFixed(0));
+    document.getElementById('s-clip').className = 'chip' + (cp >= 1 ? ' bad' : cp >= 0.01 ? ' warn' : '');
+    setText('s-recn', (m.rec_busy || 0) + '/' + (m.rec_slots || 0));
+    document.getElementById('s-rec').className = 'chip' + (m.rec_busy ? ' on' : '');
+    setText('barkhz', (m.bar_hz / 1000).toString());
+    drawBars(m); drawWf(m); tables(m); calibration(m);
+}
+
+// ── birdie calibration panel ──
+var calPanel = document.getElementById('calpanel'), calBtn = document.getElementById('calbtn');
+var calBusy = false, calKeyB = '', calKeyC = '', calTicks = {}, calResult = null;
+calBtn.addEventListener('click', function () {
+    var open = calPanel.style.display === 'none';
+    calPanel.style.display = open ? '' : 'none';
+    calBtn.className = 'chip' + (open ? ' on' : '');
+});
+document.getElementById('cal-scan').addEventListener('click', function () {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: 'scan'}));
+});
+function sendBirdies(list) {
+    if (!ws || ws.readyState !== 1 || !last) return;
+    calBusy = true; setText('cal-prog', 'saving...');
+    ws.send(JSON.stringify({type: 'birdies', band: last.band, list: list}));
+}
+function calibration(m) {
+    setText('cal-band', m.band_name || '');
+    setText('cal-margin', (m.birdie_margin_db || 0).toString());
+    var sc = m.scan && m.scan.band === m.band ? m.scan : null;
+    var scanning = !!(sc && sc.state === 'running');
+    document.getElementById('cal-scan').disabled = scanning || m.state !== 'RUNNING';
+    if (!calBusy) setText('cal-prog', scanning ? 'scanning ' + sc.done + ' / ' + sc.dur + ' s' :
+                          sc && sc.state === 'cancelled' ? 'scan cancelled: ' + sc.reason :
+                          sc && sc.state === 'done' ? 'scan done ' + sc.time + ' at gain ' + sc.gain_db + ' dB' : '');
+    // saved list
+    var bl = m.birdies || [], kb = m.band + JSON.stringify(bl);
+    if (kb !== calKeyB) {
+        calKeyB = kb;
+        document.getElementById('t-bird').innerHTML = bl.map(function (b, i) {
+            return '<tr><td class="bd">' + (b[0] / 1e6).toFixed(6) + '</td><td>' + (b[1] / 1000).toFixed(1) +
+                   '</td><td>' + b[2].toFixed(1) + '</td><td class="q">' + (b[3] || '') +
+                   '</td><td class="x" data-i="' + i + '" title="remove this birdie">&#10005;</td></tr>';
+        }).join('');
+        document.getElementById('e-bird').style.display = bl.length ? 'none' : '';
+    }
+    // scan result
+    calResult = sc && sc.state === 'done' ? sc : null;
+    var kc = calResult ? m.band + calResult.time + calResult.cands.length : '';
+    if (kc !== calKeyC) {
+        calKeyC = kc; calTicks = {};
+        var h = '';
+        (calResult ? calResult.cands : []).forEach(function (c, i) {
+            calTicks[i] = c.tick;
+            var saved = bl.some(function (b) { return Math.abs(b[0] - c.f) <= 1000; });
+            h += '<tr><td><input type="checkbox" data-i="' + i + '"' + (c.tick ? ' checked' : '') + '></td><td class="f">' +
+                 (c.f / 1e6).toFixed(6) + (saved ? ' <span class="q">(saved)</span>' : '') + '</td><td>' + c.level.toFixed(1) +
+                 '</td><td>' + c.on + '</td><td>' + c.max.toFixed(1) + '</td><td>' + c.width_khz.toFixed(1) +
+                 '</td><td>' + c.spread_hz + '</td></tr>';
+        });
+        document.getElementById('t-cand').innerHTML = h;
+        document.getElementById('e-cand').style.display = h ? 'none' :
+            '';
+        document.getElementById('e-cand').textContent = calResult ? 'nothing over 1.5 dB: no birdies' : 'no scan yet';
+    }
+    document.getElementById('cal-save').disabled = !calResult || calBusy;
+}
+document.getElementById('t-cand').addEventListener('change', function (e) {
+    if (e.target.dataset.i !== undefined) calTicks[e.target.dataset.i] = e.target.checked;
+});
+document.getElementById('t-bird').addEventListener('click', function (e) {
+    var i = e.target.dataset.i;
+    if (i === undefined || !last) return;
+    var bl = (last.birdies || []).slice(), b = bl[+i];
+    if (!b || !confirm('Remove the birdie at ' + (b[0] / 1e6).toFixed(6) + ' MHz?')) return;
+    bl.splice(+i, 1); sendBirdies(bl);
+});
+document.getElementById('cal-save').addEventListener('click', function () {
+    if (!calResult || !last) return;
+    var ticked = calResult.cands.filter(function (c, i) { return calTicks[i]; });
+    if (!ticked.length) { setText('cal-prog', 'nothing ticked'); return; }
+    var note = 'scan ' + calResult.time + ', gain ' + calResult.gain_db;
+    // a ticked peak replaces a saved birdie within 1 kHz of it
+    var keep = (last.birdies || []).filter(function (b) {
+        return !ticked.some(function (c) { return Math.abs(b[0] - c.f) <= 1000; }); });
+    sendBirdies(keep.concat(ticked.map(function (c) { return [c.f, 1000, c.level, note]; })));
+});
+
+cb.addEventListener('mousemove', function (e) {
+    var g = cb._geo; if (!g || !last) return;
+    var r = cb.getBoundingClientRect(), x = (e.clientX - r.left) * cb.width / r.width;
+    var i = Math.floor((x - g.L) / (g.pw / g.n));
+    if (i < 0 || i >= g.n) { setText('hover', ' '); return; }
+    var w = (g.hi - g.lo) / g.n, f0 = g.lo + i * w;
+    var bd = (last.birdies || []).filter(function (b) { return b[0] + b[1] >= f0 && b[0] - b[1] <= f0 + w; })[0];
+    setText('hover', fmtMHz(f0) + ' – ' + fmtMHz(f0 + w) + ' MHz: ' + last.bars[i].toFixed(1) + ' dB, peak (last 2 s) ' + peak[i].toFixed(1) + ' dB' +
+            (bd ? ' · birdie ' + fmtMHz(bd[0]) + ', floor raised ' + (bd[2] + (last.birdie_margin_db || 0)).toFixed(1) + ' dB' : ''));
+});
+cb.addEventListener('mouseleave', function () { setText('hover', ' '); });
+
+// ── live sound: 12 kS/s int16 blocks from the recorder, only while a recorded signal is on
+var actx = null, gnode = null, playT = 0;
+var soundOn = localStorage.getItem('rec49-sound') === '1';
+var sndTried = false;                      // one resume try per click: a second click switches it off
+var vol = parseFloat(localStorage.getItem('rec49-vol') || '100');
+var sndbtn = document.getElementById('sndbtn'), volel = document.getElementById('vol');
+volel.value = vol;
+function sndShow() {
+    var waiting = soundOn && (!actx || actx.state !== 'running');
+    sndbtn.innerHTML = !soundOn ? '&#128263; Sound off' : waiting ? '&#128264; Click for sound' : '&#128266; Sound on';
+    sndbtn.className = 'chip' + (!soundOn ? '' : waiting ? ' wait' : ' on');
+}
+function sndInit() {
+    if (!actx) {
+        actx = new (window.AudioContext || window.webkitAudioContext)();
+        gnode = actx.createGain();
+        gnode.connect(actx.destination);
+        actx.onstatechange = sndShow;
+    }
+    gnode.gain.value = vol / 100;
+    if (actx.state !== 'running') actx.resume().then(sndShow, sndShow);
+}
+function sndTell() {
+    if (ws && ws.readyState === 1) ws.send(JSON.stringify({type: 'audio', on: soundOn}));
+}
+sndbtn.addEventListener('click', function () {
+    if (soundOn && actx && actx.state !== 'running' && !sndTried) { sndTried = true; sndInit(); return; }   // browser wanted a click
+    sndTried = false;
+    soundOn = !soundOn;
+    localStorage.setItem('rec49-sound', soundOn ? '1' : '0');
+    if (soundOn) sndInit(); else playT = 0;
+    sndTell(); sndShow();
+});
+volel.addEventListener('input', function () {
+    vol = parseFloat(volel.value);
+    localStorage.setItem('rec49-vol', String(vol));
+    if (gnode) gnode.gain.value = vol / 100;
+});
+document.addEventListener('click', function () {           // remembered "on": the first click anywhere starts it
+    if (soundOn && (!actx || actx.state !== 'running')) sndInit();
+});
+function playPCM(ab) {
+    if (!soundOn || !actx || actx.state !== 'running') return;
+    var a = new Int16Array(ab), b = actx.createBuffer(1, a.length, 12000), ch = b.getChannelData(0);
+    for (var i = 0; i < a.length; i++) ch[i] = a[i] / 32768;
+    var src = actx.createBufferSource();
+    src.buffer = b; src.connect(gnode);
+    var now = actx.currentTime;
+    if (playT < now + 0.02 || playT > now + 1.5) playT = now + 0.2;   // new burst (or drifted): 0.2 s jitter buffer
+    src.start(playT);
+    playT += b.duration;
+}
+if (soundOn) sndInit();
+sndShow();
+
+var ws = null, backoff = 1000;
+function connect() {
+    ws = new WebSocket('ws://' + location.hostname + ':8200/ws');
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = sndTell;
+    ws.onmessage = function (e) {
+        if (typeof e.data !== 'string') { playPCM(e.data); return; }
+        try { onMsg(JSON.parse(e.data)); } catch (err) {} backoff = 1000;
+    };
+    ws.onclose = function () {
+        var st = document.getElementById('state');
+        st.textContent = 'NO LINK'; st.className = 'chip bad';
+        setText('reason', 'no connection to the recorder service, retrying');
+        setTimeout(connect, backoff); backoff = Math.min(backoff * 2, 10000);
+    };
+}
+connect();
+document.getElementById('reclink').href = 'http://' + location.hostname + ':8200/recordings';
+window.addEventListener('resize', function () { if (last) drawBars(last); });
+</script>
+<script src="/static/textsize.js"></script>
+</body>
+</html>

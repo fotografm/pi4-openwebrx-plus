@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@HOST@ Recordings</title>
+<link rel="stylesheet" href="/static/raspi-style.css">
+<style>
+body { padding:16px; display:flex; flex-direction:column; align-items:center; gap:14px; }
+.wrap { width:100%; max-width:1100px; display:flex; flex-direction:column; gap:14px; }
+.page-title {
+    font-size:11px; letter-spacing:6px; text-transform:uppercase;
+    color:var(--muted); text-align:center; width:100%;
+    padding-bottom:6px; border-bottom:1px solid var(--border-dim);
+}
+.page-title span { color:var(--value-green); letter-spacing:2px; font-size:18px;
+                   display:block; margin-bottom:4px; }
+.host { color:#66dd66; font-weight:bold; font-size:22px; letter-spacing:1px; text-transform:none; vertical-align:middle; }
+.bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.chip { padding:4px 12px; border-radius:4px; font-size:12px; border:1px solid var(--border-dim);
+        background:var(--panel); color:var(--muted); }
+.chip b { color:var(--value-white); }
+select { background:var(--input-bg); color:var(--value-green); border:1px solid var(--border);
+         border-radius:3px; font:inherit; font-weight:bold; padding:1px 4px; margin-left:4px; cursor:pointer; }
+button, a.btn { background:var(--btn-bg, #1c1c44); color:var(--value-white); border:1px solid var(--border);
+         border-radius:4px; font:inherit; font-size:12px; padding:4px 12px; cursor:pointer; text-decoration:none; }
+button:hover, a.btn:hover { border-color:var(--border-focus); }
+button:disabled { opacity:0.4; cursor:default; }
+button.danger { color:var(--value-alert); border-color:#5a2a2a; }
+#recnow { color:#ff6666; font-weight:bold; }
+#newbar { display:none; background:var(--value-warn); color:#1a1000; padding:6px 12px; border-radius:4px;
+          cursor:pointer; font-weight:bold; text-align:center; }
+.panel { background:var(--panel); border:1px solid var(--border-dim); border-radius:6px; padding:10px; }
+.panel h2 { margin-bottom:6px; }
+.daily { display:flex; flex-direction:column; gap:6px; margin-bottom:8px; }
+.daily audio { width:100%; }
+.nowplay { font-size:13px; color:var(--muted); min-height:18px; }
+.nowplay b { color:var(--value-green); }
+table { width:100%; border-collapse:collapse; font-size:12.5px; }
+th { color:var(--heading); text-align:left; font-weight:normal; border-bottom:1px solid var(--border-dim); padding:3px 6px; }
+td { padding:3px 6px; border-bottom:1px solid #15153a; color:var(--value-white); font-variant-numeric:tabular-nums; vertical-align:middle; }
+td.f { color:var(--value-green); font-weight:bold; }
+td.tm { cursor:pointer; text-decoration:underline dotted; }
+tr.playing td { background:#20204a; }
+tr.playing td.f { color:#aaffaa; }
+td.pl { width:42%; }
+td.pl audio { width:100%; height:30px; display:block; }
+.play { padding:2px 10px; }
+.x { color:var(--value-alert); background:none; border:none; font-size:15px; padding:0 6px; }
+.empty { color:var(--dim); font-size:12px; padding:4px 6px; }
+.note { color:var(--dim); font-size:11px; }
+@media (max-width:760px) { td.pl { width:auto; } .hide-s { display:none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="page-title">
+    <span>&#127897; <b class="host">@HOST@</b> RECORDINGS</span>
+    statistical spectrum recorder &middot; kept until deleted
+</div>
+<div class="bar">
+    <span class="chip">Band <select id="band"></select></span>
+    <span class="chip">Day <select id="day"></select></span>
+    <span class="chip"><b id="count">&mdash;</b></span>
+    <span class="chip" id="recnow"></span>
+    <a class="btn" id="live" href="#">Live view</a>
+    <button id="delsel" class="danger" disabled>Delete selected</button>
+    <button id="delday" class="danger" disabled>Delete day</button>
+</div>
+<div id="newbar">New recordings &mdash; click to show them</div>
+<div class="panel" id="daily-panel">
+    <h2>Daily recording (every recording of the day in order, a beep before each one)</h2>
+    <div id="dailies"></div>
+</div>
+<div class="panel">
+    <h2>Recordings, newest first &middot; click a time to hear it in the daily recording</h2>
+    <table><thead><tr><th><input type="checkbox" id="all" title="select all"></th><th>time</th><th>MHz</th>
+        <th class="hide-s" id="th-band">band</th><th>length</th><th class="hide-s">SNR max / mean</th>
+        <th class="hide-s">part</th><th>play</th><th></th></tr></thead>
+    <tbody id="rows"></tbody></table>
+    <div class="empty" id="none">no recordings</div>
+</div>
+<div class="note">MP3, 32 kbps mono, 12 kHz. Files on the Pi: ~/rec49/rec/&lt;band&gt;/&lt;day&gt;/ (index.jsonl, daily.mp3).</div>
+</div>
+<script>
+'use strict';
+var BASE = 'http://' + location.hostname + ':8200';
+var PLACE = 'rec49-place', SEL = 'rec49-sel';
+var bandSel = document.getElementById('band'), daySel = document.getElementById('day');
+var info = {days: [], bands: []}, lists = {}, stampSeen = null, place = null;
+try { place = JSON.parse(localStorage.getItem(PLACE) || 'null'); } catch (e) {}
+document.getElementById('live').href = BASE + '/';
+
+function fmtMHz(hz) { return (hz / 1e6).toFixed(6); }
+function fmtLen(s) { s = Math.round(s); return s >= 60 ? Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2) : s + ' s'; }
+function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
+function url(band, day, file) { return BASE + '/rec/' + band + '/' + day + '/' + encodeURIComponent(file); }
+function bandName(id) { var b = info.bands.filter(function (x) { return x.id === id; })[0]; return b ? b.name : id; }
+function anyPlaying() { return [].some.call(document.querySelectorAll('audio'), function (a) { return !a.paused; }); }
+
+function saveSel() { try { localStorage.setItem(SEL, JSON.stringify({band: bandSel.value, day: daySel.value})); } catch (e) {} }
+
+function fillSelects(prefBand, prefDay) {
+    var bands = {};
+    info.days.forEach(function (d) { bands[d.band] = 1; });
+    var h = '<option value="*">all bands</option>';
+    info.bands.forEach(function (b) { h += '<option value="' + b.id + '">' + esc(b.name) + '</option>'; });
+    Object.keys(bands).forEach(function (id) {
+        if (!info.bands.some(function (b) { return b.id === id; })) h += '<option value="' + esc(id) + '">' + esc(id) + '</option>';
+    });
+    bandSel.innerHTML = h;
+    bandSel.value = prefBand || '*';
+    if (bandSel.value !== (prefBand || '*')) bandSel.value = '*';
+    fillDays(prefDay);
+}
+
+function fillDays(prefDay) {
+    var b = bandSel.value, per = {};
+    info.days.forEach(function (d) {
+        if (b !== '*' && d.band !== b) return;
+        var x = per[d.day] || (per[d.day] = {n: 0, secs: 0});
+        x.n += d.n; x.secs += d.secs;
+    });
+    var ds = Object.keys(per).sort().reverse(), h = '';
+    ds.forEach(function (d) { h += '<option value="' + d + '">' + d + ' (' + per[d].n + ', ' + fmtLen(per[d].secs) + ')</option>'; });
+    daySel.innerHTML = h || '<option value="">no recordings</option>';
+    if (prefDay && per[prefDay]) daySel.value = prefDay;
+}
+
+function bandsOfDay() {
+    var b = bandSel.value, day = daySel.value;
+    return info.days.filter(function (d) { return d.day === day && (b === '*' || d.band === b); })
+                    .map(function (d) { return d.band; });
+}
+
+function load(keepPlaying) {
+    return fetch(BASE + '/api/rec/days', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (j) {
+        info = j; stampSeen = j.stamp; newbar.style.display = 'none';
+        var pb = bandSel.value, pd = daySel.value;
+        if (!pb) { try { var s = JSON.parse(localStorage.getItem(SEL) || '{}'); pb = s.band; pd = s.day; } catch (e) {} }
+        fillSelects(pb, pd);
+        return loadLists(keepPlaying);
+    });
+}
+
+function loadLists(keepPlaying) {
+    var day = daySel.value, bs = bandsOfDay();
+    lists = {};
+    return Promise.all(bs.map(function (b) {
+        return fetch(BASE + '/api/rec/list?band=' + b + '&day=' + day, {cache: 'no-store'})
+            .then(function (r) { return r.json(); }).then(function (j) { lists[b] = j; });
+    })).then(function () { render(keepPlaying); });
+}
+
+function render(keepPlaying) {
+    var day = daySel.value, rows = [];
+    Object.keys(lists).forEach(function (b) {
+        (lists[b].recs || []).forEach(function (r) { rows.push(Object.assign({band: b}, r)); });
+    });
+    rows.sort(function (a, b) { return b.t - a.t; });
+    var secs = rows.reduce(function (s, r) { return s + (r.dur || 0); }, 0);
+    document.getElementById('count').textContent = rows.length + ' recording' + (rows.length === 1 ? '' : 's') + ', ' + fmtLen(secs);
+    var multi = Object.keys(lists).length > 1 || bandSel.value === '*';
+    document.getElementById('th-band').style.display = multi ? '' : 'none';
+    var h = '';
+    rows.forEach(function (r) {
+        var src = url(r.band, day, r.file);
+        h += '<tr data-band="' + esc(r.band) + '" data-file="' + esc(r.file) + '" data-src="' + esc(src) + '">' +
+             '<td><input type="checkbox" class="sel"></td>' +
+             '<td class="tm" title="play in the daily recording">' + esc(r.time.slice(11)) + '</td>' +
+             '<td class="f">' + fmtMHz(r.f) + '</td>' +
+             '<td class="hide-s"' + (multi ? '' : ' style="display:none"') + '>' + esc(r.band) + '</td>' +
+             '<td>' + fmtLen(r.dur) + '</td>' +
+             '<td class="hide-s">' + (r.snr_max == null ? '&mdash;' : r.snr_max.toFixed(1) + ' / ' + r.snr_mean.toFixed(1)) + '</td>' +
+             '<td class="hide-s">' + (r.part || 1) + '</td>' +
+             '<td class="pl"><button class="play">&#9654;</button></td>' +
+             '<td><button class="x" title="delete this recording">&#10005;</button></td></tr>';
+    });
+    document.getElementById('rows').innerHTML = h;
+    document.getElementById('none').style.display = h ? 'none' : '';
+    document.getElementById('all').checked = false;
+    document.getElementById('delday').disabled = !rows.length;
+    updSel();
+    if (!keepPlaying) renderDailies();
+    restorePlace();
+}
+
+// ── daily recordings: one per band of the day; shows which recording is playing ──
+function renderDailies() {
+    var day = daySel.value, h = '';
+    Object.keys(lists).sort().forEach(function (b) {
+        var d = lists[b].daily;
+        if (!d || !d.entries.length) return;
+        h += '<div class="daily" data-band="' + esc(b) + '">' +
+             '<div class="nowplay">' + esc(bandName(b)) + ' &middot; ' + d.entries.length + ' recordings, ' + fmtLen(d.dur) +
+             ' &middot; <span class="np">press play</span></div>' +
+             '<audio controls preload="none" src="' + url(b, day, 'daily.mp3') + '?v=' + d.dur + '"></audio></div>';
+    });
+    document.getElementById('dailies').innerHTML = h || '<div class="empty">no daily recording</div>';
+    [].forEach.call(document.querySelectorAll('.daily audio'), hookAudio);
+}
+
+function dailyEntry(band, t) {
+    var d = lists[band] && lists[band].daily, e = null;
+    if (!d) return null;
+    d.entries.forEach(function (x) { if (x.off <= t + 0.05) e = x; });
+    return e;
+}
+
+function markPlaying(band, file) {
+    [].forEach.call(document.querySelectorAll('#rows tr'), function (tr) {
+        tr.classList.toggle('playing', !!file && tr.dataset.band === band && tr.dataset.file === file);
+    });
+}
+
+function hookAudio(a) {
+    a.addEventListener('play', function () {          // one player at a time
+        [].forEach.call(document.querySelectorAll('audio'), function (o) { if (o !== a) o.pause(); });
+    });
+    var lastSave = 0;
+    a.addEventListener('timeupdate', function () {
+        var box = a.closest('.daily');
+        if (box) {
+            var e = dailyEntry(box.dataset.band, a.currentTime);
+            box.querySelector('.np').innerHTML = e ? 'playing <b>' + esc(e.time.slice(11)) + ' &middot; ' + fmtMHz(e.f) +
+                ' MHz</b>' + (e.part > 1 ? ' (part ' + e.part + ')' : '') : '';
+            markPlaying(box.dataset.band, e && e.file);
+        }
+        var now = Date.now();
+        if (now - lastSave > 1000) {                    // keep the place over reloads
+            lastSave = now;
+            place = {src: a.getAttribute('src').split('?')[0], t: a.currentTime};
+            try { localStorage.setItem(PLACE, JSON.stringify(place)); } catch (err) {}
+        }
+    });
+    a.addEventListener('ended', function () {
+        if (!a.closest('.daily')) return;
+        markPlaying(null, null);
+    });
+}
+
+function rowPlayer(tr, autoplay, t) {
+    [].forEach.call(document.querySelectorAll('#rows td.pl audio'), function (o) {
+        if (o.closest('tr') !== tr) o.closest('td').innerHTML = '<button class="play">&#9654;</button>';
+    });
+    var td = tr.querySelector('td.pl');
+    var a = td.querySelector('audio');
+    if (!a) {
+        td.innerHTML = '<audio controls preload="metadata" src="' + tr.dataset.src + '"></audio>';
+        a = td.querySelector('audio');
+        hookAudio(a);
+    }
+    if (t) a.addEventListener('loadedmetadata', function () { a.currentTime = t; }, {once: true});
+    if (autoplay) a.play();
+}
+
+function restorePlace() {
+    if (!place || !place.src) return;
+    var tr = [].filter.call(document.querySelectorAll('#rows tr'), function (x) { return x.dataset.src === place.src; })[0];
+    if (tr) { rowPlayer(tr, false, place.t); return; }
+    [].forEach.call(document.querySelectorAll('.daily audio'), function (a) {
+        if (a.getAttribute('src').split('?')[0] === place.src && a.paused) {
+            a.preload = 'metadata';
+            a.addEventListener('loadedmetadata', function () { a.currentTime = place.t; }, {once: true});
+            a.load();
+        }
+    });
+}
+
+document.getElementById('rows').addEventListener('click', function (e) {
+    var tr = e.target.closest('tr');
+    if (!tr) return;
+    if (e.target.classList.contains('play')) { rowPlayer(tr, true); return; }
+    if (e.target.classList.contains('x')) { del(tr.dataset.band, [tr.dataset.file]); return; }
+    if (e.target.classList.contains('tm')) {          // jump to it in the daily recording
+        var d = lists[tr.dataset.band] && lists[tr.dataset.band].daily;
+        var en = d && d.entries.filter(function (x) { return x.file === tr.dataset.file; })[0];
+        var a = document.querySelector('.daily[data-band="' + tr.dataset.band + '"] audio');
+        if (!en || !a) return;
+        var go = function () { a.currentTime = en.off; a.play(); };
+        if (a.readyState >= 1) go(); else { a.preload = 'metadata'; a.addEventListener('loadedmetadata', go, {once: true}); a.load(); }
+    }
+    if (e.target.classList.contains('sel')) updSel();
+});
+
+function updSel() {
+    var n = document.querySelectorAll('#rows .sel:checked').length;
+    var b = document.getElementById('delsel');
+    b.disabled = !n; b.textContent = n ? 'Delete selected (' + n + ')' : 'Delete selected';
+}
+document.getElementById('all').addEventListener('change', function (e) {
+    [].forEach.call(document.querySelectorAll('#rows .sel'), function (c) { c.checked = e.target.checked; });
+    updSel();
+});
+
+function del(band, files) {
+    return fetch(BASE + '/api/rec/delete', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Delete': '1'},
+        body: JSON.stringify({band: band, day: daySel.value, files: files})})
+        .then(function (r) { return r.json(); }).then(function (j) {
+            if (j.error) alert(j.error);
+            return load(false);
+        });
+}
+document.getElementById('delsel').addEventListener('click', function () {
+    var per = {};
+    [].forEach.call(document.querySelectorAll('#rows .sel:checked'), function (c) {
+        var tr = c.closest('tr'); (per[tr.dataset.band] = per[tr.dataset.band] || []).push(tr.dataset.file);
+    });
+    var n = document.querySelectorAll('#rows .sel:checked').length;
+    if (!n || !confirm('Delete ' + n + ' recording' + (n === 1 ? '' : 's') + '?')) return;
+    Object.keys(per).reduce(function (p, b) { return p.then(function () { return del(b, per[b]); }); }, Promise.resolve());
+});
+document.getElementById('delday').addEventListener('click', function () {
+    var bs = Object.keys(lists), day = daySel.value;
+    var what = bandSel.value === '*' ? 'all bands' : bandName(bandSel.value);
+    if (!bs.length || !confirm('Delete every recording of ' + day + ' (' + what + '), including its daily recording?')) return;
+    bs.reduce(function (p, b) { return p.then(function () { return del(b, null); }); }, Promise.resolve());
+});
+
+bandSel.addEventListener('change', function () { fillDays(daySel.value); saveSel(); loadLists(false); });
+daySel.addEventListener('change', function () { saveSel(); loadLists(false); });
+
+// ── new recordings: refresh by itself, but never under a playing player ──
+var newbar = document.getElementById('newbar');
+newbar.addEventListener('click', function () { newbar.style.display = 'none'; load(false); });
+function poll() {
+    fetch(BASE + '/api/rec/stamp', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (j) {
+        var rn = document.getElementById('recnow');
+        rn.textContent = j.recording ? 'REC ' + j.recording : '';
+        rn.style.display = j.recording ? '' : 'none';
+        if (stampSeen !== null && j.stamp !== stampSeen) {
+            if (anyPlaying()) newbar.style.display = '';
+            else load(false);
+        }
+    }).catch(function () {});
+}
+setInterval(poll, 5000);
+load(false).then(poll);
+</script>
+<script src="/static/textsize.js"></script>
+</body>
+</html>

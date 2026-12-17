@@ -80,12 +80,15 @@ set at the top of `install.sh`; change them there if needed.
     ./deploy.sh 198.51.100.200
     ssh user@198.51.100.200 sudo reboot
     ./deploy.sh 198.51.100.200 install-owrx.sh
+    ./deploy.sh 198.51.100.200 install-rec49.sh
 
 1. Updates the OS.
 2. Base install: hotspot, RTC, landing / terminal / services pages,
    watchdog, journal.
 3. Reboot: loads the RTC overlay, Wi-Fi country and any new kernel.
 4. OpenWebRX+ (keep the dongle plugged in).
+5. Optional: the statistical spectrum recorder (port 8200, see below). Installs
+   `python3-numpy` + `lame` and turns on OpenWebRX+ always-on.
 
 `deploy.sh` copies the repo (including `secrets.env`) to `~/pi4-openwebrx-plus`
 on the Pi and runs the script there with sudo; it asks for your password if
@@ -131,9 +134,10 @@ Imager 2.x, or fix the card by hand on the PC, card mounted:
 | 8073 | OpenWebRX+ | openwebrx |
 | 8096 | Terminal (xterm.js, bundled, bright green) | user |
 | 8098 | Services: start / stop / restart, live status | root |
+| 8200 | Statistical spectrum recorder: live bins, signals; `/recordings` (optional, `install-rec49.sh`) | user |
 
-Landing buttons open in new tabs: **OpenWebRX+**, **Terminal**,
-**Services**, plus **Restart** and **Power off** (with confirm).
+Landing buttons open in new tabs: **OpenWebRX+**, **Statistical spectrum recorder**,
+**Recordings**, **Terminal**, **Services**, plus **Restart** and **Power off** (with confirm).
 
 Every page shows the hostname first in bold green and has an
 **A− 100% A+** size control bottom right (`static/textsize.js`, same as
@@ -189,7 +193,13 @@ Order of trust: **NTP > RTC > browser.**
   needs a USB port reset).
 - `bot_ban_enabled: false`, so a laptop that reconnects a lot does not get a
   12 h IP ban.
-- Always-on off: the dongle is only opened while a page is open.
+- Always-on: off after `install-owrx.sh` (the dongle is only opened while a
+  page is open); `install-rec49.sh` turns it on, because the recorder needs
+  the dongle running with no browser open. It also writes `bias_tee: false`
+  into every profile that lacks it (a profile made in the admin pages has no
+  `bias_tee` key).
+- Profile `446`: 446.25 MHz, 1.0 MS/s, NFM from 446.100, for the recorder's
+  PMR446 band (made in the admin pages).
 - **Stop openwebrx before editing settings.json**: it rewrites the file on
   start.
 - The log lines `The SDR source type "airspyhf" / "sdrplay" is not
@@ -198,6 +208,279 @@ Order of trust: **NTP > RTC > browser.**
   `ws://127.0.0.1:8073/ws/` sending `SERVER DE CLIENT client=check.py
   type=receiver` + `dspcontrol start` starts the dongle; then
   `pgrep -af rtl_connector`.
+
+## Statistical spectrum recorder (port 8200)
+
+Watches one band at a time for any signal, blank carriers included, with no
+judgement about modulation, and reports its exact carrier frequency. Bands:
+
+| Band | OpenWebRX+ profile | Profile tuning |
+|---|---|---|
+| 49.80-50.00 MHz | `50` | 50.02 MHz, 1.0 MS/s |
+| 446.00-446.20 MHz (PMR446) | `446` | 446.25 MHz, 1.0 MS/s |
+
+Each band = one OpenWebRX+ profile (matched by profile name). The DC line and
+the dongle's mirror images of the band fall outside it in both profiles.
+**Built:** live detection, MP3 recording of every signal, birdie calibration,
+ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 8201).
+
+- **Samples:** a read-only tap on OpenWebRX+'s `rtl_connector` DATA port
+  (127.0.0.1, port read from `ps` at every connect; it changes at every
+  connector start). The CONTROL port is never touched, so the recorder cannot
+  retune or change gain directly. OpenWebRX+ keeps running and its
+  waterfall never stops. A reader thread drains the connector at full speed and
+  drops only whole 8-byte samples when the recorder falls behind (counted as
+  "Dropped" on the page), never back-pressure onto OpenWebRX+.
+- **Tuning:** a profile switch retunes through the control port and does not
+  show in the connector's command line, so one websocket to OpenWebRX+ stays
+  open and reads its config and profile list. It shows as one extra listener
+  in OpenWebRX+. The recorder follows whichever band OpenWebRX+ is on; a
+  profile with no band (869, 128, 135 ...) = **PAUSED**.
+- **Band dropdown** (status line): picking a band sends OpenWebRX+ one
+  `selectprofile` for that band's profile, the same message as OpenWebRX+'s own
+  profile menu. **It moves every OpenWebRX+ listener too** (one dongle). That is
+  the only message besides the handshake the recorder ever sends. After a
+  switch: SWITCHING, then about 10 s WARMUP (new floor shape), then
+  RUNNING. Picking a profile in OpenWebRX+ itself moves the recorder the same way.
+  Note: OpenWebRX+ sends a config's profile before its new frequency, so the
+  recorder shows SWITCHING (not PAUSED) for that moment.
+- **Gain dropdown** (status line): the R820T2's fixed gain steps (0.0 ... 49.6 dB;
+  no "auto", which would change the level under the detector unseen). Picking
+  one saves `rf_gain` into the **current band's OpenWebRX+ profile** through
+  OpenWebRX+'s own admin form: the recorder logs in as `admin` with
+  `OWRX_ADMIN_PASSWORD` from `secrets.env` on the Pi (read at that moment,
+  never sent to the browser or logged), posts, and logs out. OpenWebRX+ applies
+  it **live** (no restart) and keeps it; every OpenWebRX+ listener hears it.
+  The recorder then warms up again (about 10 s) at the new level. The dropdown
+  shows the step nearest to the profile's value (30.0 shows as 29.7).
+  - **The admin form deletes every optional profile setting missing from a
+    post.** So a save always sends `rf_gain` + `bias_tee=false`, is refused if
+    the profile has any other optional setting (`ppm`, `lfo_offset`,
+    `waterfall_levels` ...: then use the admin pages), and the profile is
+    compared before/after: any other change is shown as an error.
+  - aiohttp drops cookies from an IP host such as 127.0.0.1 unless the cookie
+    jar is `CookieJar(unsafe=True)`: without it the login cookie is lost and
+    OpenWebRX+ redirects the save to `/login`.
+- **Detection,** every 0.25 s row:
+  - FFT 4096 at 1.0 MS/s = 244 Hz bins (~820 in the band), about 60 frames
+    averaged per row, so a fixed threshold means the same everywhere.
+  - Floor per bin = **median of all band bins in the same row** (follows a
+    moving antenna at once; wideband noise lifts every bin, so it is never a
+    signal) + the bin's **shape** (passband ripple, birdies), learnt slowly
+    (5 min) only from bins with nothing on or near them.
+  - **The shape is never learnt under a tracked signal,** but it is learnt fast
+    (`relearn_tau_s` 2 s) under anything that is a floor error, so a wrong shape
+    cannot lock itself in:
+    - bins over the end threshold that belong to no signal (they never reached
+      the start threshold);
+    - a "signal" wider than any real one (`max_sig_hz` 25 kHz) and under
+      `strong_db` (20 dB) for `wide_relearn_s` (3 s);
+    - a "signal" on for `weak_s` (30 s) whose level averages under the start
+      threshold.
+    Real signals are not touched (tested: 7 dB carrier held, 60 dB transmitter
+    tracked).
+  - **Floor jump:** if the band floor jumps by 3 dB or more within a second
+    (`floor_jump_db`: antenna unplugged), the shape is cleared and WARMUP starts
+    again, except while any bin is `strong_db` over the median: a strong nearby
+    transmitter lifts the whole band, and that is not an antenna change.
+  - **Overload products:** a new signal that starts while some bin is 60 dB or
+    more over the floor (`ovl_strong_db`) and is itself 40 dB or more weaker
+    (`ovl_below_db`) is logged with `"overload": true` but not recorded (page:
+    "overload" in the rec column). A very strong nearby transmitter overloads the
+    dongle and makes false signals across the band.
+  - **Birdies:** each band has a list of accepted birdies
+    `[freq_hz, half_width_hz, level_db, note]`. Over ±half width the floor is at
+    least the birdie's level + 1 dB (`birdie_margin_db`), so the bars there drop
+    to zero and only a signal 6 dB over the birdie starts a recording.
+  - Two scales: one bin (blank carriers) and 3 kHz smoothed (voice FM).
+  - Start at **6 dB** over the floor, end below **3 dB** for **1.5 s**;
+    shorter than **0.5 s** is not logged.
+  - Bins over the end threshold that touch (gaps up to 1 kHz) are **one
+    signal**, so a strong signal never shows on its neighbours. Frequency =
+    power centroid of its bins (exact for a carrier, the centre of FM), median
+    over the signal's life.
+- **Page:** heading "STATISTICAL SPECTRUM RECORDER"; state (RUNNING /
+  SWITCHING / SETTING GAIN / WARMUP / PAUSED / NO SDR), floor, band dropdown,
+  gain dropdown, CPU; **Sound on/off + volume** (live sound of the signals
+  being recorded, see below); **ADC clip %** (samples at the dongle's 8-bit full scale,
+  worst of the last second; amber from 0.01 %, red from 1 %: a strong local
+  signal is clipping the ADC, lower the gain if it stays high); 200 bars of 1 kHz (`bar_hz`; strongest bin in each, coloured by SNR,
+  peak-hold ticks that fall back within 2 s, threshold lines, hover for frequency); 30 s waterfall of the
+  244 Hz bins; signals now; recent signals of the current band. Green dashed
+  line = start threshold, orange = end threshold, purple strip = accepted birdie.
+- **Calibrate birdies** (button in the status line): a panel for the current band.
+  "Scan 2 min" (`birdie_scan_s`) measures every bin's raw level over the band
+  median (no learnt shape) while detection carries on; bins averaging ≥ 1.5 dB,
+  grouped within 1 kHz, are listed with level, % of the time over 3 dB, max,
+  width and drift. Peaks ≥ 2.5 dB and present ≥ 20 % come ticked. "Save ticked"
+  writes them (±1 kHz) into the band's `birdies` in `~/.config/rec49/settings.json`
+  (old file kept as `settings.json.bak`) and applies them at once; a ticked peak
+  replaces a saved birdie within 1 kHz. ✕ removes a saved one. A scan is
+  cancelled by a band switch, gain change or floor jump. Scan with the antenna
+  connected and at the gain you use.
+- **Recording** (own process `rec49_rec.py`, so it has its own core):
+  - The detector keeps the last moments of raw samples. A new signal gets one of
+    **3 slots**; its recording starts **0.1 s before** the detection (`pre_s`;
+    1 s gave about 1.5 s of hiss in front of every recording).
+  - Demodulation (`rec49_dsp.py`, numpy only): one shared fast-convolution
+    channelizer (8000-point FFT, 25 % overlap; its spectra of the last 1.5 s
+    are kept, so a new slot starts in the past on the same blocks), then per
+    slot an **8 kHz channel** (`chan_hz`; a busy PMR neighbour 12.5 kHz away is
+    ~44 dB down) to 24 kS/s, FM discriminator, then one audio filter with
+    **OpenWebRX+'s NFM audio response** (pycsdr NfmDeemphasis measured on the Pi:
+    300 Hz high-pass for CTCSS, -3.5 dB at 2 kHz, -9 dB at 3 kHz, cut above 3.5 kHz;
+    the first design tilted more and sounded duller), 12 kS/s. No squelch (a blank
+    carrier records as near silence), no level normalisation.
+  - The channel filter is windowed in time to the 25 % overlap and made causal,
+    so it never wraps around a block (it did: a strong signal near the channel
+    edge then gave a buzz at the 166.7 Hz block rate).
+  - **The channel follows the signal:** the first frequency can be kHz off (a
+    cheap transmitter's key-up chirp), so whenever the median of the signal's
+    last 8 rows (2 s) moves more than `retune_hz` (1 kHz; 300 Hz re-centred voice FM ~10 times in 10 s, each a click) from the channel
+    centre, the recording re-centres on it (one click).
+  - **MP3** through `lame`: 32 kbps CBR mono 12 kHz (~14 MB per hour of audio).
+  - Ends with the signal (incl. the 1.5 s hang). **Shorter than 1 s
+    (`rec_min_s`) = not kept.** Long signals: **5-minute parts** (`_p2`, `_p3`),
+    **at most 3**, then "capped" (logged only) until gone **60 s** (`rearm_s`).
+    All slots busy: a new signal takes the slot of one recording for more than
+    5 minutes.
+  - Band switch, gain change or a new connector session closes every recording.
+  - **Under 2 GB free (`min_free_gb`): no new recordings**, the page says why;
+    detection and the log carry on.
+  - **Service stop** closes open recordings properly (unit `KillMode=mixed`:
+    SIGTERM only to the server, which tells the recording process to finish).
+  - **Power cut / kill:** each open part has a sidecar `.rec-*.json`; the next
+    start saves what the part holds (`"salvaged": true` in the index).
+  - Cost on the Pi 4: the recording process about 15-30 % of one core while
+    recording (most of it the shared FFT), nothing when idle.
+- **Files:** `~/rec49/rec/<band>/<YYYY-MM-DD>/`
+  - `HH-MM-SS_<MHz>.mp3`, named by the start time and the measured frequency
+    (6 decimals); `_p2`, `_p3` for later parts.
+  - `index.jsonl`: one line per MP3 (time, frequency, length, part, SNR max/mean).
+  - `daily.mp3` + `daily.json`: every recording of that band and day in the
+    order they finished, a 0.25 s 2525 Hz beep before each, and where each one
+    starts. Frame concatenation (CBR, the LAME Info frame left out), so nothing
+    is re-encoded.
+  - Kept until deleted on the recordings page; deleting rebuilds `daily.mp3`
+    from what is left, deleting a whole day removes its folder.
+- **Recordings page** `:8200/recordings` (landing button **Recordings**, link on
+  the live page):
+  - band (or all bands) and day selectors, newest first
+  - daily recording per band with **"playing HH:MM:SS · MHz"** and the playing
+    recording highlighted; click a time to jump there
+  - ▶ per recording (player made on click), one player at a time, place kept
+    over reloads
+  - delete one (✕), selected (ticks) or the whole day
+  - new recordings refresh the list by themselves, but never under a playing
+    player (a "New recordings" bar instead)
+  - Delete = `POST /api/rec/delete` with header `X-Delete: 1`, no password (as the
+    Services page). Files served at `/rec/...` with range requests.
+- **Live page:** chip **REC n/3**, "rec" column (REC, REC p2, capped), red
+  triangle over each signal being recorded.
+- **Log:** ended signals in `~/rec49/log/YYYY-MM-DD.jsonl` (time, band, freq,
+  duration, max and mean SNR, `rec` = parts kept; lines without `band` are 49 MHz).
+- **Settings:** `~/.config/rec49/settings.json` (made from
+  `config/rec49-settings.json` on first start; missing keys come from there).
+  Edit with nano, then restart the recorder on the Services page.
+  `bands`: list of `{id, name, profile, lo_hz, hi_hz, ignore}`; `profile` is
+  the OpenWebRX+ profile name, and that profile's tuning must cover
+  `lo_hz`-`hi_hz` within ±45 % of its sample rate. `ignore` (per band):
+  `[[freq_hz, half_width_hz, "note"], ...]`. `ppm`: frequency correction
+  (+ = the dongle reads low). Floor: `shape_tau_s`, `floor_jump_db`, `weak_s`,
+  `relearn_tau_s`, `max_sig_hz`, `wide_relearn_s`, `strong_db`, `ovl_strong_db`, `ovl_below_db`. Birdies: `birdie_scan_s`, `birdie_margin_db`, per band
+  `birdies` (set from the page). Recording: `record`, `rec_slots`, `pre_s`,
+  `rec_min_s`, `part_s`, `max_parts`, `rearm_s`, `chan_hz` (a band may have
+  its own), `mp3_kbps`, `min_free_gb`.
+- Files: `rec49_server.py`, `rec49_rec.py`, `rec49_dsp.py`, `rec49_store.py`,
+  `templates/rec49.html`, `templates/rec49-recordings.html`,
+  `config/rec49-settings.json`, `systemd/pi4owrx-rec49.service`,
+  `install-rec49.sh` (installs `python3-numpy` + `lame`).
+- Landing button **Statistical spectrum recorder** ("Live bins · port 8200", no band
+  names), **Recordings** (`:8200/recordings`); Services page row **Recorder**
+  (unit `pi4owrx-rec49`).
+- Cost on the Pi 4: detection about 15-20 % of one core, always.
+
+### Live sound
+
+- The **Sound** button in the live page's status line plays the signals that are
+  being **recorded** (up to 3 at once, mixed; overload products, capped long carriers
+  and signals beyond 3 slots are not heard). The volume slider goes from 0 to 200 %. Both settings are
+  remembered per browser. A remembered "on" needs one click on the page after a reload
+  (browsers only start sound after a click).
+- **Silent with no signal:** the recording process holds each piece of demodulated audio
+  back until the detector has judged the 0.25 s row it belongs to, and only passes it on
+  while that signal is above the end threshold (5 ms fade in/out). Recordings keep their
+  1.5 s hang tail; the live sound does not play it. Nothing is sent when nothing is on.
+- About 0.5 s behind real time (0.25 s row + 0.2 s jitter buffer in the browser).
+  12 kS/s 16-bit, about 24 kB/s per listener, only while a recorded signal is on.
+- How: `rec49_rec.py` gets `('iq', bytes, n_end)` and `('gate', n, {slot: open})`
+  from the detector, mixes in `LiveAudio`, and sends `('audio', int16 bytes)` back on a
+  second pipe; the server sends these as binary websocket messages to pages that asked
+  with `{"type": "audio", "on": true}`.
+
+### Design decisions and lessons learned
+
+How it got to this design (December 2026), for anyone changing it:
+
+- **Share the dongle, don't take it.** One RTL-SDR can only be opened once. Our own
+  engine with OpenWebRX+ stopped would have made the waterfall vanish whenever
+  recording; tapping OpenWebRX+'s waterfall websocket (as another project did) loses
+  the first second of every transmission and limits how many signals can be
+  demodulated. The raw-sample tap on the connector's DATA port gives full IQ, any
+  number of channels and a pre-roll ring, with OpenWebRX+ untouched. Only whole 8-byte
+  samples may be dropped, or I/Q swap and everything after is garbage.
+- **Bins, not fixed channels.** Fixed channel monitors show one strong signal on its
+  neighbours too, and miss carriers between channels. 244 Hz bins, grouped into
+  signals by contiguity, give one entry per signal and its real carrier frequency.
+- **Floor = the row's band median + a learnt shape.** The median follows a moving
+  antenna instantly (no time constant to tune). The shape (dongle ripple, birdies)
+  changes slowly. **Lesson: a learnt shape must never be able to protect itself.**
+  The first version froze the shape under anything above the end threshold; after the
+  antenna was unplugged, or after a very strong transmitter lifted the whole band,
+  the old shape left phantom "signals" 3-9 dB high that never ended and were recorded
+  for ever. Now the shape is only frozen under signals actually being tracked, and is
+  relearnt fast under anything that can only be a floor error (see Detection).
+- **Floor jumps vs strong transmitters.** A sudden band-wide rise means an antenna
+  change (re-warm) **unless** something very strong is on: a 79 dB local transmitter
+  raised the band floor 5 dB, triggered the re-warm and killed its own recording.
+- **ADC overload is real, and OpenWebRX+ hides it.** That transmitter put 74 % of the
+  8-bit samples at full scale. OpenWebRX+'s waterfall and audio still looked clean,
+  but the clipping makes intermodulation products all over the band (20+ false
+  "signals" per transmission). Hence the overload rule (60 dB / 40 dB below) and the
+  ADC clip chip. Lower the gain when it stays red.
+- **Birdies: measure, then let a human decide.** Antenna off showed none in
+  49.80-50.00; with the outdoor antenna there were: 49.99998 MHz (probably the Pi's
+  25 MHz Ethernet clock x2, not yet proven) and a **comb spaced exactly 30.518 kHz**
+  (49.813, 49.8435, 49.874, 49.9045, 49.935: one external switching source; the
+  "steady weak carrier near 49.875" seen for months is its strongest tooth). A scan
+  can't tell a birdie from a real steady carrier, so the scan only proposes and the
+  user ticks. 446 MHz showed no birdies, so it has none.
+- **Key-up chirp.** A cheap transmitter can start several kHz off and settle. With the
+  channel fixed at the first row's frequency, the strong test signal recorded as pure
+  buzz. Fix: the channel follows the signal (re-centre beyond 1 kHz; 300 Hz made voice
+  FM re-centre ~10 times in 10 s, each a click).
+- **Block-rate buzz.** A fast-convolution channelizer whose filter is longer than the
+  overlap wraps around each block: a strong signal near the channel edge gave a buzz
+  at the 166.7 Hz block rate. The filter is now windowed to the overlap and causal.
+- **Sound like OpenWebRX+.** Our first audio sounded muffled. Measured on the same
+  transmissions (raw capture + a second OpenWebRX+ listener recording its audio), our
+  de-emphasis tilted more (energy in 300 Hz-1 kHz / 1-2 kHz / 2-3 kHz: 80/16/5 % vs OpenWebRX+
+  67/25/8 %). The audio filter now copies OpenWebRX+'s measured NFM response.
+  OpenWebRX+ also has AGC (about 8 dB louder speech, smaller loud/quiet spread);
+  **deliberately not copied**, so recordings keep the real modulation level.
+- **Pre-roll 0.1 s,** not 1-2 s: detection takes 0.25 s, so a long pre-roll only
+  adds hiss in front of every recording.
+- **Live sound gated by the detector,** not by a squelch on the audio: the detector
+  already knows when each carrier is on, so no hiss and no extra threshold to set.
+- **Test with the real thing.** Every DSP bug here passed synthetic tests and only
+  showed on real signals; the method that found them was to capture the raw samples of
+  a real transmission and replay them through the code, next to OpenWebRX+'s own audio.
+- **Small traps:** aiohttp drops cookies from an IP host unless
+  `CookieJar(unsafe=True)`; OpenWebRX+'s admin form deletes optional profile settings
+  missing from a post; Raspberry Pi Imager can set the wrong time zone (recordings
+  are named by local time); on a Pi 4 every USB 2 device shares one bus whichever
+  socket it is in, so distance (an extension cable) is what reduces the Pi's
+  interference into the dongle, not the socket colour.
 
 ## Networking
 

@@ -1,0 +1,18 @@
+[Unit]
+Description=raspi88 recorder (port 8200)
+After=network.target openwebrx.service
+
+[Service]
+Type=simple
+User=user
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/home/user/pi4-openwebrx-plus
+ExecStart=/usr/bin/python3 /home/user/pi4-openwebrx-plus/rec49_server.py
+Restart=always
+RestartSec=10
+# stop: SIGTERM to the server only, so it can close open recordings (lame) properly
+KillMode=mixed
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target

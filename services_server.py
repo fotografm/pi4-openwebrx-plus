@@ -36,6 +36,7 @@ RTC_MIN = 1767225600          # 2026-01-01, same as raspi-rtc
 ALL = ['start', 'stop', 'restart']
 SERVICES = [
     {'name': 'openwebrx',        'label': 'OpenWebRX+ (RTL-SDR)',          'port': 8073, 'actions': ALL},
+    {'name': 'pi4owrx-rec49',    'label': 'Recorder',                      'port': 8200, 'actions': ALL},
     {'name': 'pi4owrx-terminal', 'label': 'Terminal Server',               'port': 8096, 'actions': ALL},
     {'name': 'pi4owrx-landing',  'label': 'Landing Page',                  'port': 80,   'actions': ALL},
     {'name': 'systemd-timesyncd','label': 'NTP time sync',                 'port': None, 'actions': ['restart']},
