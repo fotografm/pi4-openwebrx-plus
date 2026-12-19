@@ -21,6 +21,8 @@ has internet, passthrough for hotspot clients.
 | SDR | RTL-SDR (RTL2832U), OpenWebRX+ on :8073, bias-tee OFF |
 | Clock | DS3231 RTC on I²C (`dtoverlay=i2c-rtc,ds3231`), NTP over Ethernet |
 
+![Live page on PMR446: two signals at 446.044 and 446.181 MHz, bars with peak ticks, waterfall, signals table](docs/recorder-446.png)
+
 ## Install
 
 Everything is done from a Linux PC on the same network as the Pi, over SSH.
@@ -221,8 +223,6 @@ Order of trust: **NTP > RTC > browser.**
   `pgrep -af rtl_connector`.
 
 ## Statistical spectrum recorder (port 8200)
-
-![Live page on PMR446: two signals at 446.044 and 446.181 MHz, bars with peak ticks, waterfall, signals table](docs/recorder-446.png)
 
 Watches one band at a time for any signal, blank carriers included, with no
 judgement about modulation, and reports its exact carrier frequency. Bands:
