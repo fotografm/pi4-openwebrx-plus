@@ -16,6 +16,8 @@ import re
 import socket
 import subprocess
 import time
+import urllib.request
+import json
 from pathlib import Path
 
 from aiohttp import web
@@ -134,11 +136,22 @@ def _sdr_present():
     return None
 
 
+def _gps():
+    """Lock + satellites from gps_server (:8201). Never coordinates on the landing page."""
+    try:
+        with urllib.request.urlopen('http://127.0.0.1:8201/api/badge', timeout=1) as r:
+            g = json.load(r)
+        return {k: g.get(k) for k in ('present', 'alive', 'fix', 'sats', 'view')}
+    except Exception:
+        return None
+
+
 def _get_status():
     return {
         'openwebrx': _run(['systemctl', 'is-active', 'openwebrx']).strip() or 'unknown',
         'sdr':       _sdr_present(),
         'internet':  'default' in _run(['ip', 'route', 'show', 'default']),
+        'gps':       _gps(),
     }
 
 

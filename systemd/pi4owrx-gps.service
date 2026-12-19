@@ -1,0 +1,15 @@
+[Unit]
+Description=raspi88 GPS + map (port 8201)
+After=network.target
+
+[Service]
+Type=simple
+User=user
+Environment=PYTHONUNBUFFERED=1
+WorkingDirectory=/home/user/pi4-openwebrx-plus
+ExecStart=/usr/bin/python3 /home/user/pi4-openwebrx-plus/gps_server.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

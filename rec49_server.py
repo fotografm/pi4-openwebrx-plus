@@ -76,6 +76,35 @@ import subprocess
 import threading
 import time
 from collections import deque
+
+GPS_SHM = '/dev/shm/raspi88-gps.json'      # written every second by gps_server.py (:8201)
+
+
+GPS_BADGE = {'v': None}
+
+def gps_badge_poll():
+    """Lock + satellites from gps_server (:8201) every 2 s, for the live page's GPS chip
+    (no coordinates: the live page may be screenshotted)."""
+    import urllib.request
+    while True:
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:8201/api/badge', timeout=1) as r:
+                g = json.load(r)
+            GPS_BADGE['v'] = {k: g.get(k) for k in ('present', 'alive', 'fix', 'sats', 'view')}
+        except Exception:
+            GPS_BADGE['v'] = None              # gps service off
+        time.sleep(2)
+
+def gps_pos():
+    """(lat, lon) of a fresh GPS fix, else None. Never blocks: a small RAM file."""
+    try:
+        with open(GPS_SHM) as f:
+            g = json.load(f)
+        if g.get('fix') and time.time() - g.get('t', 0) < 5:
+            return (g['lat'], g['lon'])
+    except (OSError, ValueError, KeyError):
+        pass
+    return None
 from pathlib import Path
 from urllib.parse import quote
 
@@ -213,6 +242,7 @@ class Signal:
         self.part_t0 = self.rec_t0 = None
         self.parts = 0                         # parts kept (for the log)
         self.capped = False                    # max parts reached / slot taken: log only
+        self.cap_kind = None                   # 'parts' (long carrier) or 'slot' (gave its slot away)
         self.lvl_avg = snr                     # running average of its level (weak_s / 4)
         self.wide_t = None                     # since when it is wider than max_sig_hz and weak
         self.relearn = False                   # judged a shape error: relearn under it until it ends
@@ -429,7 +459,7 @@ class Engine:
     # ── birdie calibration scan (antenna connected, no real signals wanted) ──
     def scan_start(self):
         g = self.geo
-        if self.state != 'RUNNING' or g is None or self.band is None:
+        if self.state not in ('RUNNING', 'WARMUP') or g is None or self.band is None:
             return 'not running on a band'
         if isinstance(self.scan, dict) and self.scan.get('state') == 'running':
             return 'a scan is already running'
@@ -479,7 +509,10 @@ class Engine:
             near = np.abs(fw - fw[top]) <= 1500
             pk = fw[near][np.argmax(R[:, near], axis=1)]
             lvl, on = float(mean[top]), float(on3[top])
+            p90 = float(np.percentile(R[:, grp], 90, axis=0).max())   # floor for a wobbling hump
+            half = (fw[grp[-1]] - fw[grp[0]] + g['bin_hz']) / 2 + 500  # whole hump + 0.5 kHz
             cands.append({'f': round(f), 'level': round(lvl, 1), 'on': round(100 * on),
+                          'p90': round(max(p90, lvl), 1), 'half_hz': round(max(1000.0, half)),
                           'max': round(float(R[:, top].max()), 1),
                           'width_khz': round(float(fw[grp[-1]] - fw[grp[0]] + g['bin_hz']) / 1000, 1),
                           'spread_hz': round(float(np.std(pk))),
@@ -648,9 +681,14 @@ class Engine:
                 print('RUNNING', flush=True)
             self.state, self.reason = state, reason
             g = self.geo
-            if self.rec_switch:                # recording switched on/off: close what runs now
-                self.rec_switch = False
-                self.reset_rec()
+            if self.rec_switch:                # recording switched on/off: close what runs now,
+                self.rec_switch = False        # then pick up every signal still on (recorded,
+                self.reset_rec()               # or heard when off), capped ones too
+                self.capped = []
+                tn = time.time()
+                for sig in list(self.signals.values()):
+                    sig.capped = False
+                    self.rec_start(sig, tn)
             if self.rewarm:                    # gain changed: warm up again at the new level
                 self.rewarm = False
                 self.scan_cancel('gain changed')
@@ -712,7 +750,6 @@ class Engine:
         if (not warm and old and t - self.strong_t > 3.0
                 and abs(band - float(np.median(old))) >= c['floor_jump_db']):
             print(f'floor jump {float(np.median(old)):.1f} -> {band:.1f} dB: WARMUP again', flush=True)
-            self.scan_cancel('the band floor jumped (antenna?)')
             self.reset_rec()
             self.signals.clear()
             g['shape'][:] = 0.0
@@ -810,27 +847,34 @@ class Engine:
                         best.f_now, best.snr_now = f, level
                     continue
                 best.update(t, f, level)
+                best.last_n = self.row_n       # stream sample count at the end of its last "on" row
                 seen.add(best.id)
             elif not start[seg].any():
                 g['stale'][seg] = True         # over end_db, no signal: a floor error
             else:
                 g['held'][seg] = True
                 sig = Signal(t, f, level)
+                sig.last_n = self.row_n
                 self.signals[sig.id] = sig
                 seen.add(sig.id)
                 if row_max >= c['ovl_strong_db'] and level <= row_max - c['ovl_below_db']:
                     sig.overload = True        # most likely an overload product of the strong one
+                elif (self.clip and self.clip[-1] >= c.get('ovl_clip_pct', 0.1)
+                        and level < row_max - c.get('ovl_clip_db', 6)):
+                    sig.overload = True        # ADC clipping now: anything but the strongest is a product
                 self.capped = [x for x in self.capped if t - x[1] <= c['rearm_s']]
-                if any(abs(x[0] - f) <= c['match_hz'] for x in self.capped):
-                    sig.capped = True          # same carrier back within rearm_s: log only
+                if any(abs(x[0] - f) <= c['match_hz'] and abs(x[2] - level) <= c.get('rearm_db', 8)
+                       for x in self.capped):
+                    sig.capped = True          # same carrier, same level, back within rearm_s: log only
+                    sig.cap_kind = 'parts'
                 self.rec_start(sig, t)
         for sid in list(self.signals):
             sig = self.signals[sid]
             if t - sig.last > c['hang_s']:
                 del self.signals[sid]
                 self.rec_stop(sig, t)
-                if sig.capped:
-                    self.capped.append([sig.freq, t])
+                if sig.capped and sig.cap_kind == 'parts':
+                    self.capped.append([sig.freq, t, sig.snr_sum / max(1, sig.rows)])
                 summ = sig.summary(c['row_s'])
                 summ['band'] = g['band']
                 summ['rec'] = sig.parts
@@ -863,7 +907,8 @@ class Engine:
                 'rec_note': self.rec_note if self.c.get('record', True) else
                             'recording OFF: watching and live sound only, nothing is saved',
                 'birdies': self.band.get('birdies', []),
-                'birdie_margin_db': self.c['birdie_margin_db'], 'scan': self.scan_live()}
+                'birdie_margin_db': self.c['birdie_margin_db'], 'scan': self.scan_live(),
+                'gps': GPS_BADGE['v']}
 
     # ── recording control (the work itself is in the recording process) ──────
     def ring_add(self, d, sr):
@@ -889,8 +934,13 @@ class Engine:
         self.rec_note = '' if ok else f'only {free:.1f} GB free: not recording (detection carries on)'
 
     def meta(self, sig, t):
+        pos = getattr(sig, 'pos', None)            # GPS fix when this part started
         return {'f': round(sig.freq), 'snr_max': round(sig.snr_max, 1),
-                'snr_mean': round(sig.snr_sum / sig.rows, 1), 'sig_dur': round(t - sig.t0, 1)}
+                'snr_mean': round(sig.snr_sum / sig.rows, 1), 'sig_dur': round(t - sig.t0, 1),
+                'lat': pos[0] if pos else None, 'lon': pos[1] if pos else None,
+                # end of the audio to keep: tail_s after the last row the carrier was on
+                # (the hang_s wait before a signal ends is cut off the recording)
+                'end_n': getattr(sig, 'last_n', 0) + int(round(self.c.get('tail_s', 0.2) * self.geo['sr']))}
 
     def rec_start(self, sig, t):
         c, g = self.c, self.geo
@@ -907,12 +957,13 @@ class Engine:
             victim = min(old, key=lambda x: x.rec_t0)
             free = [victim.slot]
             self.rec_stop(victim, t)
-            victim.capped = True
+            victim.capped = True               # this signal only: not remembered once it ends,
+            victim.cap_kind = 'slot'           # so the next over on that channel is recorded
         slot = free[0]
         info = {'sr': g['sr'], 'shift_hz': sig.f_now / (1.0 + c['ppm'] * 1e-6) - g['cf'],
                 'chan_hz': self.band.get('chan_hz', c['chan_hz']), 'pre_s': c['pre_s'],
                 'band': g['band'], 't': t, 'sig': sig.id, 'kbps': c['mp3_kbps'], 'f': round(sig.f_now),
-                'n_end': self.n_in, 'save': save}
+                'n_end': self.n_in, 'save': save, 'hold_s': c['hang_s'] + 1.0}
         ring = None
         if not self.streaming:
             ring = b''.join(self.ring)
@@ -923,6 +974,7 @@ class Engine:
         sig.slot, sig.part, sig.part_t0, sig.rec_t0 = slot, 1, t, t
         sig.rec_f = sig.f_now
         sig.listen = not save
+        sig.pos = gps_pos()
         self.slot_sig[slot] = sig.id
 
     def rec_parts(self, t):
@@ -940,12 +992,17 @@ class Engine:
                         return
             if sig.slot is None or t - sig.part_t0 < c['part_s']:
                 continue
-            if sig.part >= c['max_parts']:     # long carrier: log only from now on
+            if sig.listen:                     # recording off: nothing saved, so no parts and no
+                continue                       # cap; a long one only gives way when slots are full
+            mp = (self.band or {}).get('max_parts', c['max_parts'])   # per band; 0 = no cap
+            if mp and sig.part >= mp:          # long carrier: log only from now on
                 self.rec_stop(sig, t)
                 sig.capped = True
+                sig.cap_kind = 'parts'
             elif self.link.send(('part', sig.slot, self.meta(sig, t))):
                 sig.part += 1
                 sig.part_t0 = t
+                sig.pos = gps_pos()
             else:
                 self.link_lost()
 
@@ -1269,6 +1326,7 @@ async def on_startup(app):
         if LISTEN:
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(send_audio(b)))
     eng.audio_out = audio_out
+    threading.Thread(target=gps_badge_poll, daemon=True).start()
     threading.Thread(target=eng.reader, daemon=True).start()
     threading.Thread(target=eng.worker, daemon=True).start()
     app['owrx_task'] = asyncio.ensure_future(watch_owrx(eng))

@@ -31,9 +31,6 @@ body { padding:16px; display:flex; flex-direction:column; align-items:center; ga
 #reason { color:var(--value-warn); font-size:12px; }
 #s-rec.on { color:#1a0808; background:#ff6666; border-color:#ff6666; }
 #s-rec.on b { color:#1a0808; }
-#s-clip.warn { color:#1a1000; background:var(--value-warn); border-color:var(--value-warn); }
-#s-clip.bad  { color:#1a0808; background:#ff6666; border-color:#ff6666; }
-#s-clip.warn b, #s-clip.bad b { color:inherit; }
 #recbtn.on { color:#081a08; background:#66dd66; border-color:#66dd66; }
 #recbtn.off { color:#1a1000; background:var(--value-warn); border-color:var(--value-warn); }
 #sndbtn.on { color:#081a08; background:#66dd66; border-color:#66dd66; }
@@ -77,6 +74,7 @@ td.x { cursor:pointer; color:var(--value-alert); text-align:center; }
 </div>
 
 <div id="status">
+    <span class="chip" id="s-gps" title="GPS lock and satellites (used / in view); no position on this page">GPS <b id="s-gpsv">&mdash;</b></span>
     <span class="chip" id="state">&mdash;</span>
     <span class="chip">Floor <b id="s-floor">&mdash;</b> dB</span>
     <span class="chip">Signals <b id="s-n">&mdash;</b></span>
@@ -84,8 +82,6 @@ td.x { cursor:pointer; color:var(--value-alert); text-align:center; }
     <span class="chip">Gain <select id="gain" title="Saves this gain into the current band's OpenWebRX+ profile (live; every OpenWebRX+ listener hears it)"></select> dB</span>
     <span class="chip">Bin <b id="s-bin">&mdash;</b> Hz</span>
     <span class="chip">CPU <b id="s-cpu">&mdash;</b> %</span>
-    <span class="chip">Dropped <b id="s-drop">&mdash;</b></span>
-    <span class="chip" id="s-clip" title="Samples at the dongle's full scale (8-bit ADC), worst of the last second. Over 0 = something is strong enough to clip the ADC: lower the gain if it stays high (a strong local transmitter then makes false signals across the band).">ADC clip <b id="s-clipv">&mdash;</b> %</span>
     <button class="chip" id="recbtn" title="Recording on/off for everyone (kept over restarts). Off: signals are still detected, logged and shown, and the live sound still plays, but no MP3 is saved.">&mdash;</button>
     <span class="chip" id="s-rec" title="recordings running / recording slots">REC <b id="s-recn">&mdash;</b></span>
     <span class="chip" title="Live sound: the signals being recorded, mixed (silent when there is none). About 0.5 s behind."><button class="chip" id="sndbtn" style="border:none;padding:0 4px">&#128263; Sound off</button> <input type="range" id="vol" min="0" max="200" step="5" title="Volume"></span>
@@ -176,12 +172,14 @@ function drawBars(m) {
         ctx.beginPath(); ctx.moveTo(L, py); ctx.lineTo(L + pw, py); ctx.stroke();
         ctx.fillText(y + '', 4 * d, py + 4 * d);
     }
-    var span = m.hi - m.lo;
-    for (var f = m.lo; f <= m.hi + 1; f += 20000) {
+    var span = m.hi - m.lo, lw = ctx.measureText((m.hi / 1e6).toFixed(2)).width + 8 * d, step = 20000;
+    [20000, 40000, 100000, 200000].some(function (s) { step = s; return pw * s / span >= lw; });
+    for (var f = m.lo; f <= m.hi + 1; f += 20000) {        // grid every 20 kHz, labels only where they fit
         var px = L + pw * (f - m.lo) / span;
         ctx.beginPath(); ctx.moveTo(px, T); ctx.lineTo(px, T + ph); ctx.stroke();
-        var s = (f / 1e6).toFixed(2);
-        ctx.fillText(s, Math.min(px - 14 * d, W - 34 * d), H - 4 * d);
+        if (Math.round(f - m.lo) % step) continue;
+        var s = (f / 1e6).toFixed(2), tw = ctx.measureText(s).width;
+        ctx.fillText(s, Math.max(0, Math.min(px - tw / 2, W - tw)), H - 4 * d);
     }
     var n = m.bars.length, bw = pw / n;
     if (peak.length !== n) { peak = m.bars.slice(); peakT = m.bars.map(function () { return 0; }); }
@@ -366,10 +364,10 @@ function onMsg(m) {
     setText('s-n', (m.signals || []).length);
     setText('s-bin', m.bin_hz);
     setText('s-cpu', m.cpu);
-    setText('s-drop', m.dropped);
-    var cp = m.clip_pct || 0;
-    setText('s-clipv', cp === 0 ? '0' : cp < 0.1 ? cp.toFixed(3) : cp < 10 ? cp.toFixed(1) : cp.toFixed(0));
-    document.getElementById('s-clip').className = 'chip' + (cp >= 1 ? ' bad' : cp >= 0.01 ? ' warn' : '');
+    var gp = m.gps, ge = document.getElementById('s-gps');
+    setText('s-gpsv', !gp ? 'service off' : !gp.present ? 'not plugged in' : !gp.alive ? 'no data' :
+            (gp.fix ? 'lock YES' : 'lock NO') + ' \u00b7 ' + (gp.sats || 0) + '/' + (gp.view || 0) + ' sats');
+    ge.style.background = gp && gp.present && gp.alive ? (gp.fix ? '#1f5f1f' : '#6a1f1f') : '';
     setText('s-recn', m.record === false ? 'off' : (m.rec_busy || 0) + '/' + (m.rec_slots || 0));
     if (m.record !== undefined) {
         recOn = m.record;
@@ -402,7 +400,7 @@ function calibration(m) {
     setText('cal-margin', (m.birdie_margin_db || 0).toString());
     var sc = m.scan && m.scan.band === m.band ? m.scan : null;
     var scanning = !!(sc && sc.state === 'running');
-    document.getElementById('cal-scan').disabled = scanning || m.state !== 'RUNNING';
+    document.getElementById('cal-scan').disabled = scanning || (m.state !== 'RUNNING' && m.state !== 'WARMUP');
     if (!calBusy) setText('cal-prog', scanning ? 'scanning ' + sc.done + ' / ' + sc.dur + ' s' :
                           sc && sc.state === 'cancelled' ? 'scan cancelled: ' + sc.reason :
                           sc && sc.state === 'done' ? 'scan done ' + sc.time + ' at gain ' + sc.gain_db + ' dB' : '');
@@ -455,8 +453,9 @@ document.getElementById('cal-save').addEventListener('click', function () {
     var note = 'scan ' + calResult.time + ', gain ' + calResult.gain_db;
     // a ticked peak replaces a saved birdie within 1 kHz of it
     var keep = (last.birdies || []).filter(function (b) {
-        return !ticked.some(function (c) { return Math.abs(b[0] - c.f) <= 1000; }); });
-    sendBirdies(keep.concat(ticked.map(function (c) { return [c.f, 1000, c.level, note]; })));
+        return !ticked.some(function (c) { return Math.abs(b[0] - c.f) <= Math.max(1000, b[1], c.half_hz || 0); }); });
+    sendBirdies(keep.concat(ticked.map(function (c) {   // whole hump width, wobble-proof level
+        return [c.f, c.half_hz || 1000, c.p90 !== undefined ? c.p90 : c.level, note]; })));
 });
 
 cb.addEventListener('mousemove', function (e) {

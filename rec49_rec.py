@@ -58,6 +58,12 @@ class Recording:
         self.proc = None
         self.tmp = None
         self.save = info.get('save', True)      # False = recording switched off: listen only
+        # audio is held back hold_s before it goes to lame, so that at the stop the noise
+        # tail (the detector's hang_s wait) can be cut off at meta['end_n']
+        self.hold = deque()                     # (n_end, pcm), oldest first
+        self.held = 0
+        self.hold_max = int(info.get('hold_s', 2.5) * store.AUDIO_HZ)
+        self.ratio = info['sr'] / store.AUDIO_HZ   # stream samples per audio sample
 
     def _open(self, t0):
         self.t_part = t0
@@ -77,6 +83,34 @@ class Recording:
                                      stderr=subprocess.DEVNULL)   # lame warns about -r on every file
         self.samples = 0
 
+    def put(self, pcm, n_end):
+        if self.proc is None or not len(pcm):
+            return
+        self.hold.append((n_end, pcm))
+        self.held += len(pcm)
+        while self.hold and self.held - len(self.hold[0][1]) >= self.hold_max:
+            _, p = self.hold.popleft()
+            self.held -= len(p)
+            self.write(p)
+
+    def flush(self, end_n=None):
+        """Write the held audio; with end_n, only the audio up to that stream sample."""
+        cut = 0
+        while self.hold:
+            n_end, p = self.hold.popleft()
+            if end_n is not None:
+                n0 = n_end - len(p) * self.ratio
+                if n0 >= end_n:
+                    cut += len(p)
+                    continue
+                if n_end > end_n:
+                    k = max(0, int((end_n - n0) / self.ratio))
+                    cut += len(p) - k
+                    p = p[:k]
+            self.write(p)
+        self.held = 0
+        return cut / store.AUDIO_HZ
+
     def write(self, pcm):
         if self.proc is None or not len(pcm):
             return
@@ -87,7 +121,10 @@ class Recording:
             log(f'lame stopped for slot {self.slot}: {e}')
             self.proc = None
 
-    def _close(self, meta, keep):
+    def _close(self, meta, keep, end_n=None):
+        cut = self.flush(end_n)
+        if cut > 0.05:
+            log(f'slot {self.slot}: noise tail {cut:.1f} s cut off')
         p, self.proc = self.proc, None
         if p is None:
             return
@@ -108,6 +145,8 @@ class Recording:
                'f': meta['f'], 'dur': round(self.samples / store.AUDIO_HZ, 2), 'part': self.part,
                'snr_max': meta['snr_max'], 'snr_mean': meta['snr_mean'],
                'sig': self.info['sig'], 'sig_dur': meta['sig_dur']}
+        if meta.get('lat') is not None:         # GPS fix at the start of this part (gps_server)
+            rec['lat'], rec['lon'] = meta['lat'], meta['lon']
         try:
             rec = store.add(self.band, self.day, rec, self.tmp, self.kbps)
             log(f'saved {self.band}/{self.day}/{rec["file"]} ({rec["dur"]:.1f} s)')
@@ -122,11 +161,12 @@ class Recording:
         out = []
         for n0, X in pre:
             pcm = self.dsp.process(n0, X)
-            self.write(pcm)
+            self.put(pcm, self.info.get('n_end', 0))
             out.append(pcm)
         return out
 
     def next_part(self, meta):
+        self.flush()                            # all held audio belongs to this part
         t_next = self.t_part + self.samples / store.AUDIO_HZ
         self._close(meta, True)
         self.part += 1
@@ -136,7 +176,7 @@ class Recording:
         return {'f': self.info['f'], 'snr_max': None, 'snr_mean': None, 'sig_dur': None}
 
     def stop(self, meta, keep):
-        self._close(meta, keep)
+        self._close(meta, keep, meta.get('end_n'))
 
 
 def salvage():
@@ -249,7 +289,7 @@ def run(conn, aconn=None):
                     if r:
                         for rc in recs.values():
                             pcm = rc.dsp.process(*r)
-                            rc.write(pcm)
+                            rc.put(pcm, msg[2])
                             live.add(msg[2], rc.slot, pcm)
             elif kind == 'gate':
                 live.gate(msg[1], msg[2])

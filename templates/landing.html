@@ -124,6 +124,7 @@ body { display:flex; flex-direction:column; align-items:center;
 <div class="badges">
     <div class="badge" id="b-owrx"><div class="dot"></div><span class="lbl">OpenWebRX+</span><span class="val" id="v-owrx">&mdash;</span></div>
     <div class="badge" id="b-sdr"><div class="dot"></div><span class="lbl">RTL-SDR</span><span class="val" id="v-sdr">&mdash;</span></div>
+    <div class="badge" id="b-gps"><div class="dot"></div><span class="lbl">GPS lock</span><span class="val" id="v-gps">&mdash;</span></div>
     <div class="badge" id="b-rtc"><div class="dot"></div><span class="lbl">RTC</span><span class="val" id="v-rtc">&mdash;</span></div>
     <div class="badge" id="b-power"><div class="dot"></div><span class="lbl">Power</span><span class="val" id="v-power">&mdash;</span></div>
     <div class="badge" id="b-inet"><div class="dot"></div><span class="lbl">Internet</span><span class="val" id="v-inet">&mdash;</span></div>
@@ -146,6 +147,11 @@ body { display:flex; flex-direction:column; align-items:center;
         <span class="icon">&#127897;</span>
         <span class="label">Recordings</span>
         <span class="sub">Players, daily recording, delete &middot; port 8200</span>
+    </a>
+    <a href="#" onclick="openPort(8201,'/');return false;" class="grid-btn wide">
+        <span class="icon">&#128506;</span>
+        <span class="label">Map</span>
+        <span class="sub">GPS track + recordings &middot; port 8201</span>
     </a>
     <a href="#" onclick="openPort(8096,'/');return false;" class="grid-btn">
         <span class="icon">&#x2328;</span>
@@ -263,6 +269,11 @@ function updateStatus() {
         if (d.sdr) setBadge('sdr', 'ok', d.sdr);
         else       setBadge('sdr', 'bad', 'NOT PLUGGED IN');
         setBadge('inet', d.internet ? 'ok' : 'warn', d.internet ? 'VIA ETHERNET' : 'NONE');
+        var g = d.gps;
+        if (!g)              setBadge('gps', 'warn', 'SERVICE OFF');
+        else if (!g.present) setBadge('gps', 'bad', 'NOT PLUGGED IN');
+        else if (!g.alive)   setBadge('gps', 'bad', 'NO DATA');
+        else setBadge('gps', g.fix ? 'ok' : 'bad', (g.fix ? 'YES' : 'NO') + ' \u00b7 ' + g.sats + ' / ' + g.view + ' sats');
     }).catch(function() {});
 }
 

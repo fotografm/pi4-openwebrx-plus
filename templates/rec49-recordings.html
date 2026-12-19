@@ -96,7 +96,9 @@ function fmtLen(s) { s = Math.round(s); return s >= 60 ? Math.floor(s / 60) + ':
 function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[c]; }); }
 function url(band, day, file) { return BASE + '/rec/' + band + '/' + day + '/' + encodeURIComponent(file); }
 function bandName(id) { var b = info.bands.filter(function (x) { return x.id === id; })[0]; return b ? b.name : id; }
-function anyPlaying() { return [].some.call(document.querySelectorAll('audio'), function (a) { return !a.paused; }); }
+function anyPlaying() {      // playing, or asked to play and still loading (slow link, e.g. the hotspot)
+    return [].some.call(document.querySelectorAll('audio'), function (a) { return !a.paused || a.dataset.want === '1'; });
+}
 
 function saveSel() { try { localStorage.setItem(SEL, JSON.stringify({band: bandSel.value, day: daySel.value})); } catch (e) {} }
 
@@ -215,7 +217,7 @@ function markPlaying(band, file) {
 
 function hookAudio(a) {
     a.addEventListener('play', function () {          // one player at a time
-        [].forEach.call(document.querySelectorAll('audio'), function (o) { if (o !== a) o.pause(); });
+        [].forEach.call(document.querySelectorAll('audio'), function (o) { if (o !== a) { o.dataset.want = ''; o.pause(); } });
     });
     var lastSave = 0;
     a.addEventListener('timeupdate', function () {
@@ -246,12 +248,20 @@ function rowPlayer(tr, autoplay, t) {
     var td = tr.querySelector('td.pl');
     var a = td.querySelector('audio');
     if (!a) {
-        td.innerHTML = '<audio controls preload="metadata" src="' + tr.dataset.src + '"></audio>';
+        td.innerHTML = '<audio controls preload="' + (autoplay ? 'auto' : 'metadata') + '"' +
+                       (autoplay ? ' autoplay' : '') + ' src="' + tr.dataset.src + '"></audio>';
         a = td.querySelector('audio');
         hookAudio(a);
     }
     if (t) a.addEventListener('loadedmetadata', function () { a.currentTime = t; }, {once: true});
-    if (autoplay) a.play();
+    if (autoplay) {             // one click: play now, and again once enough has arrived
+        a.dataset.want = '1';
+        var done = function () { a.dataset.want = ''; };
+        a.addEventListener('playing', done, {once: true});
+        a.addEventListener('ended', done, {once: true});
+        a.addEventListener('canplay', function () { if (a.paused && a.dataset.want === '1') a.play().catch(done); }, {once: true});
+        a.play().catch(function (e) { if (e && e.name === 'NotAllowedError') done(); });
+    }
 }
 
 function restorePlace() {

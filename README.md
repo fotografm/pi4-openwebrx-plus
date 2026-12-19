@@ -4,7 +4,8 @@ Raspberry Pi 4 Statistical Spectrum Analyser and Signal Recorder with RTL-SDR
 and Wi-Fi hotspot: a Raspberry Pi 4B in a metal case with an RTL-SDR dongle and
 an RTC module. OpenWebRX+ runs the dongle; the statistical spectrum recorder
 (port 8200) shares its samples, finds every signal in a band, gives its exact
-carrier frequency and records it. The Pi serves its own 2.4 GHz Wi-Fi hotspot;
+carrier frequency and records it. A USB GPS (port 8201) sets the clock, logs the
+track and puts every recording on a map. The Pi serves its own 2.4 GHz Wi-Fi hotspot;
 a laptop joins it and uses the browser as the terminal. Ethernet is for programming and, when it
 has internet, passthrough for hotspot clients.
 
@@ -133,14 +134,15 @@ Imager 2.x, or fix the card by hand on the PC, card mounted:
 
 | Port | Page | Runs as |
 |---|---|---|
-| 80 | Landing: clock, badges (OpenWebRX+, dongle, RTC, power, internet, hotspot clients, Ethernet), buttons, Restart / Power off | user |
+| 80 | Landing: clock, badges (OpenWebRX+, dongle, GPS lock + satellites, RTC, power, internet, hotspot clients, Ethernet), buttons, Restart / Power off | user |
 | 8073 | OpenWebRX+ | openwebrx |
 | 8096 | Terminal (xterm.js, bundled, bright green) | user |
 | 8098 | Services: start / stop / restart, live status | root |
 | 8200 | Statistical spectrum recorder: live bins, signals; `/recordings` (optional, `install-rec49.sh`) | user |
+| 8201 | GPS + map: GPS status, track, recordings on the map (optional, `install-gps.sh`) | user |
 
 Landing buttons open in new tabs: **OpenWebRX+**, **Statistical spectrum recorder**,
-**Recordings**, **Terminal**, **Services**, plus **Restart** and **Power off** (with confirm).
+**Recordings**, **Map**, **Terminal**, **Services**, plus **Restart** and **Power off** (with confirm).
 
 Every page shows the hostname first in bold green and has an
 **A− 100% A+** size control bottom right (`static/textsize.js`, same as
@@ -160,6 +162,10 @@ Order of trust: **NTP > RTC > browser.**
   the RTC holds a sane time (≥ 2026-01-01).
 - **Online:** `rtc-save.timer` (3 min after boot, then every 30 min) →
   `raspi-rtc save`: writes the RTC **only when NTP is synchronised**.
+- **GPS (no NTP):** `gps_server.py` sets the clock from a valid GPS fix when it is
+  more than 5 s off (at most every 5 min), then writes the RTC with
+  `raspi-rtc save-gps`; with the clock already right it still writes the RTC from
+  GPS every 30 min. With NTP synchronised the GPS never touches the clock.
 - **Browser:** the landing page sends the laptop's time. The Pi uses it
   only when there is no NTP **and** the RTC is missing or not valid (flat
   coin cell). It never writes the RTC.
@@ -203,6 +209,8 @@ Order of trust: **NTP > RTC > browser.**
   `bias_tee` key).
 - Profile `446`: 446.25 MHz, 1.0 MS/s, NFM from 446.100, for the recorder's
   PMR446 band (made in the admin pages).
+- Profile `70`: 70.25 MHz, 1.0 MS/s (was 70.4 MHz, 2.4 MS/s), NFM from 70.360, for the recorder's 4 m
+  band (made in the admin pages).
 - **Stop openwebrx before editing settings.json**: it rewrites the file on
   start.
 - The log lines `The SDR source type "airspyhf" / "sdrplay" is not
@@ -223,19 +231,26 @@ judgement about modulation, and reports its exact carrier frequency. Bands:
 |---|---|---|
 | 49.80-50.00 MHz | `50` | 50.02 MHz, 1.0 MS/s |
 | 446.00-446.20 MHz (PMR446) | `446` | 446.25 MHz, 1.0 MS/s |
+| 70.00-70.50 MHz (4 m) | `70` | 70.25 MHz, 1.0 MS/s |
 
 Each band = one OpenWebRX+ profile (matched by profile name). The DC line and
-the dongle's mirror images of the band fall outside it in both profiles.
+the dongle's mirror images of the band fall outside it in the `50` and `446`
+profiles. In `70` (500 kHz wide, so at 1.0 MS/s the centre has to be in the middle to
+keep the band edges clear of the dongle's filter roll-off) the DC line (70.250 MHz)
+is inside the band: the detector skips ±3 kHz around it (`dc_guard_hz`), and a strong
+signal's weak mirror image lands at the same distance on the other side of 70.25,
+also in the band. At 2.4 MS/s (the profile's first setting) the recorder used about
+37 % of a core; at 1.0 MS/s about 19 %, like the other bands.
 **Built:** live detection, MP3 recording of every signal, birdie calibration,
-ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 8201).
+overload rules, live sound, GPS position of every recording (port 8201).
 
 - **Samples:** a read-only tap on OpenWebRX+'s `rtl_connector` DATA port
   (127.0.0.1, port read from `ps` at every connect; it changes at every
   connector start). The CONTROL port is never touched, so the recorder cannot
   retune or change gain directly. OpenWebRX+ keeps running and its
   waterfall never stops. A reader thread drains the connector at full speed and
-  drops only whole 8-byte samples when the recorder falls behind (counted as
-  "Dropped" on the page), never back-pressure onto OpenWebRX+.
+  drops only whole 8-byte samples when the recorder falls behind (counted in
+  `/api/status` as `dropped`; no longer shown on the page), never back-pressure onto OpenWebRX+.
 - **Tuning:** a profile switch retunes through the control port and does not
   show in the connector's command line, so one websocket to OpenWebRX+ stays
   open and reads its config and profile list. It shows as one extra listener
@@ -293,6 +308,12 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
     (`ovl_below_db`) is logged with `"overload": true` but not recorded (page:
     "overload" in the rec column). A very strong nearby transmitter overloads the
     dongle and makes false signals across the band.
+    A second rule catches the products the 40 dB rule misses (a 79 dB own
+    transmission made 20-53 dB products at 70.00, 70.06, 70.10 and 70.18 MHz):
+    while at least 0.1 % of the row's samples are at the ADC's full scale
+    (`ovl_clip_pct`), a new signal more than 6 dB under the strongest
+    (`ovl_clip_db`) is an overload product too. The clip % is still measured
+    (`clip_pct` in the live message) but no longer shown on the page.
   - **Birdies:** each band has a list of accepted birdies
     `[freq_hz, half_width_hz, level_db, note]`. Over ±half width the floor is at
     least the birdie's level + 1 dB (`birdie_margin_db`), so the bars there drop
@@ -307,9 +328,7 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
 - **Page:** heading "STATISTICAL SPECTRUM RECORDER"; state (RUNNING /
   SWITCHING / SETTING GAIN / WARMUP / PAUSED / NO SDR), floor, band dropdown,
   gain dropdown, CPU; **Recording ON/OFF** (see Recording); **Sound on/off + volume** (live sound of the signals
-  being recorded, see below); **ADC clip %** (samples at the dongle's 8-bit full scale,
-  worst of the last second; amber from 0.01 %, red from 1 %: a strong local
-  signal is clipping the ADC, lower the gain if it stays high); 200 bars of 1 kHz (`bar_hz`; strongest bin in each, coloured by SNR,
+  being recorded, see below); 200 bars of 1 kHz (`bar_hz`; strongest bin in each, coloured by SNR,
   peak-hold ticks that fall back within 2 s, threshold lines, hover for frequency); 30 s waterfall of the
   244 Hz bins; signals now; recent signals of the current band. Green dashed
   line = start threshold, orange = end threshold, purple strip = accepted birdie.
@@ -318,22 +337,35 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
   median (no learnt shape) while detection carries on; bins averaging ≥ 1.5 dB,
   grouped within 1 kHz, are listed with level, % of the time over 3 dB, max,
   width and drift. Peaks ≥ 2.5 dB and present ≥ 20 % come ticked. "Save ticked"
-  writes them (±1 kHz) into the band's `birdies` in `~/.config/rec49/settings.json`
-  (old file kept as `settings.json.bak`) and applies them at once; a ticked peak
-  replaces a saved birdie within 1 kHz. ✕ removes a saved one. A scan is
-  cancelled by a band switch, gain change or floor jump. Scan with the antenna
-  connected and at the gain you use.
+  writes them into the band's `birdies` in `~/.config/rec49/settings.json`
+  (old file kept as `settings.json.bak`) and applies them at once. Each birdie
+  covers its whole measured width + 0.5 kHz each side (at least ±1 kHz), at its
+  90th-percentile level, so a wide, wobbling hump (e.g. a USB cable radiating
+  next to the antenna) is covered too. A ticked peak replaces a saved birdie it
+  overlaps. ✕ removes a saved one. A scan can start in RUNNING or WARMUP (it uses
+  the raw level, not the learnt shape) and is cancelled only by a band switch or
+  gain change (not by a floor jump: when portable the floor jumps often). Scan
+  with the antenna connected, at the gain you use, and untick real transmitters.
+- **GPS chip** first in the status line: lock YES (green) / NO (red) and satellites
+  used / in view, from the GPS service (no position on this page). Frequency-axis
+  labels are spaced by the canvas width (20, 40, 100 or 200 kHz), so they stay
+  readable on a phone.
 - **Recording** (own process `rec49_rec.py`, so it has its own core):
   - **Recording ON/OFF button** on the live page (green = on, like Sound on; amber = off), for
     everyone, saved as `record` in the settings file so it survives restarts.
     **Off:** signals are still detected, logged and shown, and the live sound still
     plays (the slots keep demodulating, shown as "listen" and a green marker), but no
     MP3 is written. Switching closes what is running (a recording made so far is
-    kept if 1 s or longer); a signal already on when it is switched back on is not
-    picked up until it starts again. Disk under 2 GB works the same way (listen only).
+    kept if 1 s or longer), then every signal still on is picked up again at once
+    (recorded, or heard when off), a capped long carrier too. Disk under 2 GB works the same way (listen only).
   - The detector keeps the last moments of raw samples. A new signal gets one of
     **3 slots**; its recording starts **0.1 s before** the detection (`pre_s`;
     1 s gave about 1.5 s of hiss in front of every recording).
+  - **End:** a signal only ends after its carrier has been gone `hang_s` (1.5 s),
+    which left 1.5 s of noise at the end of every recording. The recording
+    process holds the audio back `hang_s` + 1 s before it goes to lame and, at the
+    stop, cuts it **`tail_s` (0.2 s) after the last 0.25 s row the carrier was on**
+    (by stream sample count). 5-minute part ends are not cut.
   - Demodulation (`rec49_dsp.py`, numpy only): one shared fast-convolution
     channelizer (8000-point FFT, 25 % overlap; its spectra of the last 1.5 s
     are kept, so a new slot starts in the past on the same blocks), then per
@@ -353,9 +385,16 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
   - **MP3** through `lame`: 32 kbps CBR mono 12 kHz (~14 MB per hour of audio).
   - Ends with the signal (incl. the 1.5 s hang). **Shorter than 1 s
     (`rec_min_s`) = not kept.** Long signals: **5-minute parts** (`_p2`, `_p3`),
-    **at most 3**, then "capped" (logged only) until gone **60 s** (`rearm_s`).
+    **at most 3** on the 49 MHz band (`max_parts`), then "capped" (logged only) until gone **60 s** (`rearm_s`);
+    a new signal on that frequency within 60 s is capped too only if its level
+    is within **8 dB** of the carrier's (`rearm_db`), so a different station on
+    the same channel is recorded.
+    **No cap on 446 and 70** (band setting `"max_parts": 0`): no all-day
+    carriers there, and long overs in a contact must not be cut off; parts
+    simply continue.
     All slots busy: a new signal takes the slot of one recording for more than
-    5 minutes.
+    5 minutes. The signal that gives its slot away is capped for **its own
+    life only**; that cap is not remembered when it ends.
   - Band switch, gain change or a new connector session closes every recording.
   - **Under 2 GB free (`min_free_gb`): no new recordings**, the page says why;
     detection and the log carry on.
@@ -380,7 +419,7 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
   - band (or all bands) and day selectors, newest first
   - daily recording per band with **"playing HH:MM:SS · MHz"** and the playing
     recording highlighted; click a time to jump there
-  - ▶ per recording (player made on click), one player at a time, place kept
+  - ▶ per recording (player made on click and started by that one click, also on a slow link such as the hotspot; the list never redraws under a player that is still loading), one player at a time, place kept
     over reloads
   - delete one (✕), selected (ticks) or the whole day
   - new recordings refresh the list by themselves, but never under a playing
@@ -400,7 +439,7 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
   `[[freq_hz, half_width_hz, "note"], ...]`. `ppm`: frequency correction
   (+ = the dongle reads low). Floor: `shape_tau_s`, `floor_jump_db`, `weak_s`,
   `relearn_tau_s`, `max_sig_hz`, `wide_relearn_s`, `strong_db`, `ovl_strong_db`, `ovl_below_db`. Birdies: `birdie_scan_s`, `birdie_margin_db`, per band
-  `birdies` (set from the page). Recording: `record`, `rec_slots`, `pre_s`,
+  `birdies` (set from the page). Recording: `record`, `rec_slots`, `pre_s`, `tail_s`,
   `rec_min_s`, `part_s`, `max_parts`, `rearm_s`, `chan_hz` (a band may have
   its own), `mp3_kbps`, `min_free_gb`.
 - Files: `rec49_server.py`, `rec49_rec.py`, `rec49_dsp.py`, `rec49_store.py`,
@@ -416,7 +455,9 @@ ADC clipping indicator, live sound. **Planned:** GPS (clock, track, map on port 
 
 - The **Sound** button in the live page's status line plays the signals that are
   being **recorded** (up to 3 at once, mixed; overload products, capped long carriers
-  and signals beyond 3 slots are not heard). The volume slider goes from 0 to 200 %. Both settings are
+  and signals beyond 3 slots are not heard). With **Recording OFF** there is no
+  15-minute cap: nothing is saved, so a long carrier keeps playing; it only gives
+  up its slot when all 3 are busy and a new signal arrives. The volume slider goes from 0 to 200 %. Both settings are
   remembered per browser. A remembered "on" needs one click on the page after a reload
   (browsers only start sound after a click).
 - **Silent with no signal:** the recording process holds each piece of demodulated audio
@@ -458,8 +499,16 @@ How it got to this design (December 2026), for anyone changing it:
 - **ADC overload is real, and OpenWebRX+ hides it.** That transmitter put 74 % of the
   8-bit samples at full scale. OpenWebRX+'s waterfall and audio still looked clean,
   but the clipping makes intermodulation products all over the band (20+ false
-  "signals" per transmission). Hence the overload rule (60 dB / 40 dB below) and the
-  ADC clip chip. Lower the gain when it stays red.
+  "signals" per transmission). Hence the overload rules (60 dB / 40 dB below, and
+  anything 6 dB under the strongest while the ADC clips).
+- **A cap must not outlive the reason for it (70.36 QSO, 2026-12-19).** During a
+  contact on 70.36 the own 79 dB transmissions made overload products that filled
+  all 3 slots, so the long 70.36 "signal" gave its slot away and was capped. Every
+  later over on 70.36 came back within 60 s of the last, matched the capped
+  frequency and was capped again, so the channel stayed silent for 13 minutes
+  until Recording was switched off and on. Fixes: a slot-taken cap ends with its
+  signal, a re-armed cap also needs the same level (±8 dB), and the ADC-clip
+  overload rule keeps the products out of the slots.
 - **Birdies: measure, then let a human decide.** Antenna off showed none in
   49.80-50.00; with the outdoor antenna there were: 49.99998 MHz (probably the Pi's
   25 MHz Ethernet clock x2, not yet proven) and a **comb spaced exactly 30.518 kHz**
@@ -496,6 +545,42 @@ How it got to this design (December 2026), for anyone changing it:
   are named by local time); on a Pi 4 every USB 2 device shares one bus whichever
   socket it is in, so distance (an extension cable) is what reduces the Pi's
   interference into the dongle, not the socket colour.
+
+## GPS + map (port 8201)
+
+`gps_server.py` (service `pi4owrx-gps`, `install-gps.sh`) owns the GPS: a
+**VK-162 G-Mouse** (u-blox 7, `1546:01a7`, external puck) on `/dev/ttyACM0`.
+
+- **Read directly with pyserial, no gpsd** (raspi80/cardscan lesson: gpsd needed a
+  start delay and a hot-plug restart). Unplug / plug back in is handled: the
+  reader looks for `/dev/serial/by-id/usb-u-blox*` every 3 s.
+- **Status line** on the map page: **GPS lock YES (green) / NO (red)**, satellites
+  used / in view (GGA / GSV), antenna (u-blox `ANTSTATUS`), position + HDOP,
+  speed, altitude, clock state. The **landing page** shows only lock + satellites,
+  **never the position** (`/api/badge`).
+- **Recordings:** the server writes the fix to `/dev/shm/raspi88-gps.json` every
+  second; the recorder takes lat/lon from it when a recording (or a 5-minute part)
+  starts, if the fix is under 5 s old, and keeps them in the day's `index.jsonl`.
+- **Track:** a point when moved > 50 m (at most every 15 s) or every 5 min, in
+  `~/rec49/track/YYYY-MM-DD.jsonl` + `.gpx` (local day, like the recordings).
+- **Map** (Leaflet 1.9.4 bundled in `static/leaflet/`, BSD-2, see its LICENSE):
+  - day select, red track with a popup per point, a blue marker per recording
+    with its player (from :8200; one player at a time), the current position in
+    green, **Follow** (keeps the map on the GPS; off when you drag), **Whole day**,
+    **GPX** download, **Delete track** (the recordings are kept);
+  - refreshes every 10 s, but not while a popup is open (it may be playing).
+- **Tiles:** `/tiles/z/x/y.png` is a cache in `~/rec49/tiles`. A tile not cached is
+  fetched from OpenStreetMap when the Pi has internet (a hotspot client has internet
+  only when the Pi's Ethernet has). **Pre-cache area** downloads about 5 km around the
+  map centre, zoom 8-16 (about 1000 tiles), one at a time: do it at home on Ethernet
+  before a drive.
+- **A− / A+** scales only the top panel: CSS zoom on the whole page misplaces
+  Leaflet's clicks (`PAGEZOOM_APPLY`).
+- **Settings:** `~/.config/rec49/gps.json`, only the keys to change (names as
+  `DEFAULTS` in `gps_server.py`), edit with nano, then restart the service.
+- **Clock:** see [Clock](#clock).
+- **USB:** on a Pi 4 every USB 2 device is on bus 1 whatever the socket (VIA hub), so
+  keep the GPS puck away from the SDR antenna and the dongle by **distance**.
 
 ## Networking
 

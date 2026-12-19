@@ -2,6 +2,8 @@
 # raspi-rtc — RTC helper for raspi88 (installed as /usr/local/sbin/raspi-rtc)
 #   raspi-rtc load     system time ← RTC, only if the RTC holds a sane time
 #   raspi-rtc save     RTC ← system time, only if NTP is synchronised
+#   raspi-rtc save-gps RTC ← system time, unconditionally: gps_server.py calls it only
+#                      after checking the clock against a valid GPS fix (no NTP)
 #   raspi-rtc status   print RTC, system time and NTP state
 # The RTC always keeps UTC.
 
@@ -45,6 +47,11 @@ save)
     drift=$(( $(rtc_epoch) - $(date +%s) ))
     $HWCLOCK --systohc --utc && log "save: RTC set from NTP time (RTC was ${drift} s off)"
     ;;
+save-gps)
+    [ -e "$RTC" ] || exit 0
+    drift=$(( $(rtc_epoch) - $(date +%s) ))
+    $HWCLOCK --systohc --utc && log "save-gps: RTC set from GPS-checked time (RTC was ${drift} s off)"
+    ;;
 status)
     if [ -e "$RTC" ]; then
         e=$(rtc_epoch)
@@ -57,5 +64,5 @@ status)
     echo "NTP     $(timedatectl show -p NTPSynchronized --value 2>/dev/null)"
     ;;
 *)
-    echo "usage: raspi-rtc load|save|status"; exit 1 ;;
+    echo "usage: raspi-rtc load|save|save-gps|status"; exit 1 ;;
 esac

@@ -17,6 +17,8 @@
     "strong_db": 20,
     "ovl_strong_db": 60,
     "ovl_below_db": 40,
+    "ovl_clip_pct": 0.1,
+    "ovl_clip_db": 6,
     "birdie_scan_s": 120,
     "birdie_margin_db": 1.0,
     "warmup_s": 10,
@@ -26,10 +28,12 @@
     "record": true,
     "rec_slots": 3,
     "pre_s": 0.1,
+    "tail_s": 0.2,
     "rec_min_s": 1.0,
     "part_s": 300,
     "max_parts": 3,
     "rearm_s": 60,
+    "rearm_db": 8,
     "chan_hz": 8000,
     "retune_hz": 1000,
     "mp3_kbps": 32,
@@ -47,10 +51,21 @@
         },
         {
             "id": "446",
+            "max_parts": 0,
             "name": "446.00-446.20 MHz (PMR446)",
             "profile": "446",
             "lo_hz": 446000000,
             "hi_hz": 446200000,
+            "ignore": [],
+            "birdies": []
+        },
+        {
+            "id": "70",
+            "max_parts": 0,
+            "name": "70.00-70.50 MHz (4 m)",
+            "profile": "70",
+            "lo_hz": 70000000,
+            "hi_hz": 70500000,
             "ignore": [],
             "birdies": []
         }

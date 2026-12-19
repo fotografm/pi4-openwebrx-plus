@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>@HOST@ GPS map</title>
+<link rel="stylesheet" href="/static/raspi-style.css">
+<link rel="stylesheet" href="/static/leaflet/leaflet.css">
+<style>
+html, body { height:100%; }
+body { display:flex; flex-direction:column; padding:0; overflow:hidden; }
+#panel { padding:10px 14px 8px; border-bottom:1px solid var(--border-dim); background:var(--bg); }
+.page-title { font-size:11px; letter-spacing:6px; text-transform:uppercase; color:var(--muted);
+              margin-bottom:8px; }
+.host { color:#66dd66; font-weight:bold; font-size:22px; letter-spacing:1px; text-transform:none; vertical-align:middle; }
+.row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:6px; }
+.chip { padding:4px 12px; border-radius:4px; font-size:12px; border:1px solid var(--border-dim);
+        background:var(--panel); color:var(--muted); }
+.chip b { color:var(--value-white); }
+#lock { font-weight:bold; letter-spacing:1px; }
+#lock.yes { color:#08180a; background:var(--green-bright); border-color:var(--green-bright); }
+#lock.no  { color:#1a0808; background:var(--value-alert); border-color:var(--value-alert); }
+#lock.yes b, #lock.no b { color:inherit; }
+button.chip, select.chip { font:inherit; font-size:12px; cursor:pointer; color:var(--value-white); }
+button.chip:hover, select.chip:hover { border-color:var(--border-focus); }
+button.chip:disabled { cursor:default; color:var(--dim); }
+button.danger { border-color:var(--red-border); }
+#follow.on { color:#081a08; background:#66dd66; border-color:#66dd66; }
+a.chip { text-decoration:none; color:var(--value-white); }
+#msg { color:var(--value-warn); font-size:12px; }
+#map { flex:1; background:#1a1a2a; }
+.leaflet-popup-content { color:#111; font:12px/1.4 "DejaVu Sans Mono",Consolas,monospace; }
+.leaflet-container { font:12px sans-serif; }
+</style>
+</head>
+<body>
+<div id="panel">
+  <div class="page-title">&#128506; <b class="host">@HOST@</b> GPS + MAP</div>
+  <div class="row">
+    <span class="chip" id="lock">GPS lock <b>&mdash;</b></span>
+    <span class="chip">Satellites <b id="sats">&mdash;</b></span>
+    <span class="chip">Antenna <b id="ant">&mdash;</b></span>
+    <span class="chip">Position <b id="pos">&mdash;</b></span>
+    <span class="chip">Speed <b id="kmh">&mdash;</b></span>
+    <span class="chip">Alt <b id="alt">&mdash;</b></span>
+    <span class="chip">Clock <b id="clk">&mdash;</b></span>
+  </div>
+  <div class="row">
+    <span class="chip">Day <select class="chip" id="day"></select></span>
+    <span class="chip">Track <b id="npts">&mdash;</b> &middot; Recordings <b id="nrec">&mdash;</b></span>
+    <button class="chip" id="follow" title="Keep the map centred on the GPS position">Follow</button>
+    <button class="chip" id="fit" title="Zoom to the whole day">Whole day</button>
+    <a class="chip" id="gpx" href="#">GPX</a>
+    <button class="chip danger" id="deltrk">Delete track</button>
+    <span class="chip">Tiles cached <b id="tiles">&mdash;</b> &middot; Internet <b id="inet">&mdash;</b></span>
+    <button class="chip" id="cache" title="Download map tiles around the map centre for use without internet">Pre-cache area</button>
+    <span id="msg"></span>
+  </div>
+</div>
+<div id="map"></div>
+<script src="/static/leaflet/leaflet.js"></script>
+<script>
+'use strict';
+var REC = 'http://' + location.hostname + ':8200';
+// one player at a time: starting any player pauses every other one
+document.addEventListener('play', function (e) {
+  document.querySelectorAll('audio').forEach(function (a) { if (a !== e.target && !a.paused) a.pause(); });
+}, true);
+
+var map = L.map('map', {zoomControl: true}).setView([54.0, -2.0], 6);
+L.tileLayer('/tiles/{z}/{x}/{y}.png', {maxZoom: 19, maxNativeZoom: 19,
+  attribution: '&copy; OpenStreetMap contributors'}).addTo(map);
+var layer = L.layerGroup().addTo(map);
+var me = L.circleMarker([0, 0], {radius: 9, color: '#ffffff', weight: 2, fillColor: '#66dd66', fillOpacity: 0.9});
+var sel = document.getElementById('day');
+var follow = localStorage.getItem('gps-follow') === '1';
+var gotFirstFix = false, dayData = '', curDay = '';
+
+function $(id) { return document.getElementById(id); }
+function hm(ts) { return new Date(ts * 1000).toLocaleTimeString('en-GB'); }
+function mhz(hz) { return (hz / 1e6).toFixed(6); }
+function msg(t) { $('msg').textContent = t || ''; }
+
+function recPopup(r) {
+  var d = document.createElement('div');
+  var t = document.createElement('div');
+  t.textContent = hm(r.t) + '  ' + mhz(r.f) + ' MHz' + (r.part > 1 ? '  part ' + r.part : '');
+  var u = document.createElement('div');
+  u.textContent = 'band ' + r.band + '  ' + Math.round(r.dur || 0) + ' s' +
+    (r.snr_max != null ? '  SNR max ' + r.snr_max + ' dB' : '');
+  var a = document.createElement('audio');
+  a.controls = true; a.preload = 'none';
+  a.src = REC + '/rec/' + encodeURIComponent(r.band) + '/' + curDay + '/' + encodeURIComponent(r.file);
+  a.style.cssText = 'display:block;width:240px;margin-top:4px';
+  d.appendChild(t); d.appendChild(u); d.appendChild(a);
+  return d;
+}
+
+function loadDay(fit) {
+  var day = sel.value;
+  if (!day) return Promise.resolve();
+  $('gpx').href = '/track/' + day + '.gpx';
+  return fetch('/api/day?day=' + day, {cache: 'no-store'}).then(function (r) { return r.text(); }).then(function (txt) {
+    if (!fit && txt === dayData && day === curDay) return;
+    dayData = txt; curDay = day;
+    var d = JSON.parse(txt);
+    layer.clearLayers();
+    var pts = d.trk.map(function (p) { return [p.lat, p.lon]; });
+    if (pts.length) L.polyline(pts, {color: '#ff3030', weight: 3}).addTo(layer);
+    d.trk.forEach(function (p) {
+      L.circleMarker([p.lat, p.lon], {radius: 3, color: '#ff3030'})
+        .bindPopup(hm(p.ts) + (p.sats ? '  ' + p.sats + ' sats' : '') + (p.kmh != null ? '  ' + p.kmh + ' km/h' : ''))
+        .addTo(layer);
+    });
+    d.rec.forEach(function (r) {
+      L.circleMarker([r.lat, r.lon], {radius: 8, color: '#0060ff', fillColor: '#50dcff', fillOpacity: 0.8})
+        .bindPopup(recPopup(r)).addTo(layer);
+    });
+    $('npts').textContent = d.trk.length;
+    $('nrec').textContent = d.rec.length;
+    var all = pts.concat(d.rec.map(function (r) { return [r.lat, r.lon]; }));
+    if (fit && all.length && !follow) map.fitBounds(L.latLngBounds(all).pad(0.2), {maxZoom: 17});
+  });
+}
+
+function loadDays() {
+  return fetch('/api/days', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(function (ds) {
+    var keep = sel.value;
+    var today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    if (ds.indexOf(today) < 0) ds.unshift(today);
+    var html = ds.map(function (d) { return '<option>' + d + '</option>'; }).join('');
+    if (sel.innerHTML !== html) {
+      sel.innerHTML = html;
+      sel.value = keep && ds.indexOf(keep) >= 0 ? keep : today;
+    }
+  });
+}
+
+function showStatus(s) {
+  var lk = $('lock');
+  if (!s.present) { lk.className = 'chip no'; lk.innerHTML = 'GPS <b>NOT PLUGGED IN</b>'; }
+  else if (!s.alive) { lk.className = 'chip no'; lk.innerHTML = 'GPS <b>NO DATA</b>'; }
+  else { lk.className = 'chip ' + (s.fix ? 'yes' : 'no'); lk.innerHTML = 'GPS lock <b>' + (s.fix ? 'YES' : 'NO') + '</b>'; }
+  $('sats').textContent = s.alive ? s.sats + ' used / ' + s.view + ' in view' : '\u2014';
+  $('ant').textContent = s.antenna || '\u2014';
+  $('pos').textContent = s.fix ? s.lat.toFixed(5) + ', ' + s.lon.toFixed(5) + (s.hdop != null ? '  HDOP ' + s.hdop : '') : '\u2014';
+  $('kmh').textContent = s.fix ? s.kmh + ' km/h' : '\u2014';
+  $('alt').textContent = s.fix && s.alt != null ? s.alt + ' m' : '\u2014';
+  $('clk').textContent = (s.ntp ? 'NTP synchronised' : 'no NTP') + (s.clock ? ' \u00b7 ' + s.clock : '');
+  $('tiles').textContent = s.tiles;
+  $('inet').textContent = s.online === null ? '?' : s.online ? 'yes' : 'no';
+  var c = s.cache;
+  var cb = $('cache');
+  if (c.running) { cb.disabled = true; cb.textContent = 'Pre-caching ' + c.done + ' / ' + c.total; }
+  else { cb.disabled = false; cb.textContent = 'Pre-cache area'; if (c.message !== 'idle' && cacheAsked) { msg('Pre-cache ' + c.message); cacheAsked = false; } }
+  if (s.fix) {
+    var ll = [s.lat, s.lon];
+    me.setLatLng(ll).bindTooltip('here ' + s.sats + ' sats');
+    if (!map.hasLayer(me)) me.addTo(map);
+    if (follow) map.panTo(ll, {animate: false});
+    else if (!gotFirstFix && !dayData.match(/"lat"/)) map.setView(ll, 15);
+    gotFirstFix = true;
+  } else if (map.hasLayer(me)) {
+    map.removeLayer(me);
+  }
+}
+
+function poll() {
+  fetch('/api/status', {cache: 'no-store'}).then(function (r) { return r.json(); }).then(showStatus)
+    .catch(function () { $('lock').className = 'chip no'; $('lock').innerHTML = 'GPS <b>SERVER DOWN</b>'; });
+}
+
+function setFollow(v) {
+  follow = v;
+  localStorage.setItem('gps-follow', v ? '1' : '0');
+  $('follow').className = 'chip' + (v ? ' on' : '');
+  if (v && map.hasLayer(me)) map.panTo(me.getLatLng());
+}
+$('follow').onclick = function () { setFollow(!follow); };
+map.on('dragstart', function () { if (follow) setFollow(false); });
+$('fit').onclick = function () { setFollow(false); loadDay(true); };
+sel.onchange = function () { loadDay(true); };
+
+$('deltrk').onclick = function () {
+  var d = sel.value; if (!d) return;
+  if (!confirm('Delete the GPS track of ' + d + ' for good?\n(The recordings are kept. This cannot be undone.)')) return;
+  fetch('/api/track/delete', {method: 'POST', body: d}).then(function (r) {
+    return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); });
+  }).then(function () { msg('Track of ' + d + ' deleted'); dayData = ''; return loadDays().then(function () { return loadDay(true); }); })
+    .catch(function (e) { msg('Delete failed: ' + e.message); });
+};
+
+var cacheAsked = false;
+$('cache').onclick = function () {
+  var c = map.getCenter();
+  if (!confirm('Download map tiles for about 5 km around the map centre (zoom 8-16, about 1000 tiles, a few minutes)?\nThe Pi needs internet (Ethernet).')) return;
+  fetch('/api/cache_area', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({lat: c.lat, lon: c.lng})}).then(function (r) {
+    return r.json().then(function (j) { if (!r.ok) throw new Error(j.error || r.status); });
+  }).then(function () { cacheAsked = true; msg('Pre-cache started'); poll(); })
+    .catch(function (e) { msg('Pre-cache: ' + e.message); });
+};
+
+setFollow(follow);
+loadDays().then(function () { return loadDay(true); });
+poll();
+setInterval(poll, 2000);
+// new track points / recordings every 10 s; not while a popup (maybe playing) is open
+setInterval(function () {
+  if (document.querySelector('.leaflet-popup')) return;
+  loadDays().then(function () { return loadDay(false); }).catch(function () {});
+}, 10000);
+</script>
+<script>
+// Size control scales only the panel: CSS zoom on the whole page misplaces Leaflet's clicks
+window.PAGEZOOM_APPLY = function (f) {
+  document.getElementById('panel').style.zoom = f === 1 ? '' : String(f);
+  setTimeout(function () { map.invalidateSize(); }, 50);
+};
+</script>
+<script src="/static/textsize.js"></script>
+</body>
+</html>
