@@ -130,6 +130,7 @@ class Slot:
         self.ahist = np.zeros(AUDIO_TAPS - 1, np.float32)
         self.scale = chz.fs_out / (2 * np.pi) / FULL_SCALE_DEV
         self.dec_phase = 0
+        self.v = 1.0                                   # envelope variance of the last batch (live squelch)
 
     def retune(self, shift_hz):
         """Centre the channel on a new frequency (the signal settled after key-up)."""
@@ -163,4 +164,8 @@ class Slot:
 
     def process(self, n0, X):
         """Spectra block batch in, int16 audio at 12 kS/s out."""
-        return self.audio(self.baseband(n0, X))
+        z = self.baseband(n0, X)
+        p = (z.real * z.real + z.imag * z.imag).astype(np.float64)
+        m = p.mean() if len(p) else 0.0
+        self.v = float(p.var() / (m * m)) if m > 0 else 1.0
+        return self.audio(z)

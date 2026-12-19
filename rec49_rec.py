@@ -8,8 +8,8 @@ The detector (rec49_server.py) sends, over one pipe, in order:
                                from them), else None (the channelizer is already running)
   ('iq', bytes, n_end)         raw complex float32 samples, sent only while recording;
                                n_end = stream sample count at the end of this chunk
-  ('gate', n, {slot: open})    live listening: the detector's verdict for every sample up
-                               to n: open = the slot's signal was above the end threshold
+  ('gate', n, {slot: open})    live listening: the detector's verdict for the row ending at
+                               sample n: open = the slot's signal was above the end threshold
   ('part', slot, meta)         close the current 5-minute part, go on in the next
   ('stop', slot, meta, keep)   close the recording; keep=False deletes it (too short)
   ('quit',)
@@ -19,10 +19,10 @@ Each recording starts pre_s seconds in the past (taken from the channelizer's ri
 is demodulated by rec49_dsp and piped into lame. A finished part goes into
 rec49_store (index, daily.mp3).
 
-Live listening: the same demodulated audio is also held back until the detector has judged
-the row it belongs to (one 0.25 s row), then only the slots whose gate is open are mixed
-and sent back over the second pipe as ('audio', int16 bytes at 12 kS/s): silence (nothing
-sent) with no signal, and no hiss tail after a carrier drops.
+Live listening: the same demodulated audio is mixed and sent back at once over the second
+pipe as ('audio', int16 bytes at 12 kS/s), gated per slot by LiveAudio (envelope squelch
+for strong signals, the detector's latest row verdict for weak ones): silence (nothing
+sent) with no signal. The pre-roll is in the file only, not in the live sound.
 """
 
 import json
@@ -204,61 +204,101 @@ def salvage():
 
 
 class LiveAudio:
+    """Live sound, sent as soon as it is demodulated (no wait for the detector's row).
+    Per slot an envelope squelch: FM has a constant envelope whatever the modulation, noise
+    has not, so v = var(|z|^2) / mean(|z|^2)^2 is ~1 on noise and ~0 on a clean carrier
+    (6 dB in-channel SNR ~0.36). Strong signal: v opens/closes the sound at once, and a
+    strong carrier that drops is cut at once. Weak signal (v never under SQ_OPEN, e.g. a
+    walkie the per-bin detector sees but that is under the noise in the 8 kHz channel): it
+    follows the detector's LATEST row verdict straight away (a short hiss tail at its end).
+    A cut looks the same as a strong signal fading to weak, so it is undone when the
+    detector still says "on" for a whole row after the cut (then it plays as a weak one)."""
     FADE = 60                                   # 5 ms ramps at 12 kS/s: no clicks at the gate
-    BLOCK = 600                                 # send in 50 ms blocks
-    MAXQ = 400                                  # chunks held back (~3 s): gates stopped coming
+    BLOCK = 480                                 # send in 40 ms blocks
+    TAU = 0.03                                  # envelope squelch smoothing (s)
+    SQ_OPEN, SQ_CLOSE, SQ_STRONG = 0.45, 0.65, 0.3
 
     def __init__(self, aconn):
         self.aconn = aconn
-        self.fifo = deque()                     # (n_end, {slot: pcm}) waiting for the gate
-        self.was = {}                           # slot -> gate open at the last released chunk
+        self.cur = {}                           # slot -> (pcm, v) of the chunk being mixed
+        self.st = {}                            # slot -> squelch state
         self.buf = []
         self.nbuf = 0
+        self.gate_n = None                      # sample count at the end of the last gate row
+        self.row_n = 0                          # samples per detector row (from the gate steps)
 
-    def add(self, n_end, slot, pcm):
-        if self.aconn is None or not len(pcm):
-            return
-        if self.fifo and self.fifo[-1][0] == n_end:
-            self.fifo[-1][1][slot] = pcm
-        else:
-            self.fifo.append((n_end, {slot: pcm}))
-            while len(self.fifo) > self.MAXQ:
-                self.fifo.popleft()
+    def start(self, slot):
+        self.st[slot] = {'v': 1.0, 'sq': False, 'strong': False, 'drop': False,
+                         'det': True, 'was': False, 'drop_n': 0}   # the detector has just seen it
+
+    def drop(self, slot):
+        self.st.pop(slot, None)
+        self.cur.pop(slot, None)
 
     def reset(self):
-        self.fifo.clear()
-        self.was.clear()
+        self.cur.clear()
+        self.st.clear()
 
     def gate(self, n, states):
-        while self.fifo and self.fifo[0][0] <= n:
-            _, ch = self.fifo.popleft()
-            mix = None
-            for slot, pcm in ch.items():
-                op, was = bool(states.get(slot)), self.was.get(slot, False)
-                self.was[slot] = op
-                if not op and not was:
-                    continue
-                x = pcm.astype(np.float32)
-                k = min(self.FADE, len(x))
-                if op and not was:
-                    x[:k] *= np.linspace(0.0, 1.0, k, dtype=np.float32)
-                elif was and not op:            # carrier gone: 5 ms fade, then silence
-                    x[:k] *= np.linspace(1.0, 0.0, k, dtype=np.float32)
-                    x[k:] = 0.0
-                if mix is None:
-                    mix = x
-                else:
-                    m = max(len(mix), len(x))
-                    mix = np.pad(mix, (0, m - len(mix))) + np.pad(x, (0, m - len(x)))
-            for slot in [s for s in self.was if s not in ch]:
-                del self.was[slot]
-            if mix is None:
-                self.flush()
+        if self.gate_n is not None and n > self.gate_n:
+            self.row_n = n - self.gate_n
+        self.gate_n = n
+        for slot, op in states.items():
+            s = self.st.get(slot)
+            if s is None:
                 continue
-            self.buf.append(np.clip(mix, -32768, 32767).astype(np.int16))
-            self.nbuf += len(mix)
-            if self.nbuf >= self.BLOCK:
-                self.flush()
+            s['det'] = bool(op)
+            if not op:                          # detector agrees it is gone
+                s['drop'] = s['strong'] = False
+            elif s['drop'] and self.row_n and n - self.row_n >= s['drop_n']:
+                s['drop'] = s['strong'] = False # still there a whole row after the cut: it
+                                                # only faded, carry on as a weak signal
+
+    def add(self, slot, pcm, v):
+        if self.aconn is not None and len(pcm):
+            self.cur[slot] = (pcm, v)
+
+    def release(self, n_end=0):
+        mix = None
+        for slot, (pcm, v) in self.cur.items():
+            s = self.st.get(slot)
+            if s is None:
+                self.start(slot)
+                s = self.st[slot]
+            s['v'] += min(1.0, len(pcm) / (store.AUDIO_HZ * self.TAU)) * (v - s['v'])
+            if s['v'] < self.SQ_STRONG:
+                s['strong'] = True
+            if s['v'] < self.SQ_OPEN:
+                s['sq'], s['drop'] = True, False
+            elif s['v'] > self.SQ_CLOSE:
+                if s['sq'] and s['strong']:
+                    s['drop'] = True            # a strong carrier went: cut now, not at the row
+                    s['drop_n'] = n_end
+                s['sq'] = False
+            op = s['sq'] or (s['det'] and not s['drop'])
+            was, s['was'] = s['was'], op
+            if not op and not was:
+                continue
+            x = pcm.astype(np.float32)
+            k = min(self.FADE, len(x))
+            if op and not was:
+                x[:k] *= np.linspace(0.0, 1.0, k, dtype=np.float32)
+            elif was and not op:                # carrier gone: 5 ms fade, then silence
+                x[:k] *= np.linspace(1.0, 0.0, k, dtype=np.float32)
+                x[k:] = 0.0
+            if mix is None:
+                mix = x
+            else:
+                m = max(len(mix), len(x))
+                mix = np.pad(mix, (0, m - len(mix))) + np.pad(x, (0, m - len(x)))
+        self.cur.clear()
+        if mix is None:
+            self.flush()
+            return
+        self.buf.append(np.clip(mix, -32768, 32767).astype(np.int16))
+        self.nbuf += len(mix)
+        if self.nbuf >= self.BLOCK:
+            self.flush()
 
     def flush(self):
         if not self.buf:
@@ -290,7 +330,8 @@ def run(conn, aconn=None):
                         for rc in recs.values():
                             pcm = rc.dsp.process(*r)
                             rc.put(pcm, msg[2])
-                            live.add(msg[2], rc.slot, pcm)
+                            live.add(rc.slot, pcm, rc.dsp.v)
+                        live.release(msg[2])
             elif kind == 'gate':
                 live.gate(msg[1], msg[2])
             elif kind == 'start':
@@ -300,12 +341,13 @@ def run(conn, aconn=None):
                         rc.stop(rc.fallback_meta(), True)
                     recs.clear()
                     live.reset()
+                    live.gate_n = None
                     chz = dsp.Channelizer(info['sr'])
                     if ring:
                         chz.feed(np.frombuffer(ring, dtype=np.complex64))
                 rc = Recording(slot, info, chz)
-                for pcm in rc.start(chz):               # pre-roll: heard too, from the first gate
-                    live.add(info.get('n_end', 0), slot, pcm)
+                rc.start(chz)                           # pre-roll goes to the file only: live
+                live.start(slot)                        # sound starts now (no added delay)
                 recs[slot] = rc
             elif kind == 'tune':
                 _, slot, shift_hz = msg
@@ -318,6 +360,7 @@ def run(conn, aconn=None):
             elif kind == 'stop':
                 _, slot, meta, keep = msg
                 rc = recs.pop(slot, None)
+                live.drop(slot)
                 if rc:
                     rc.stop(meta, keep)
             elif kind == 'quit':

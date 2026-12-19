@@ -460,11 +460,23 @@ overload rules, live sound, GPS position of every recording (port 8201).
   up its slot when all 3 are busy and a new signal arrives. The volume slider goes from 0 to 200 %. Both settings are
   remembered per browser. A remembered "on" needs one click on the page after a reload
   (browsers only start sound after a click).
-- **Silent with no signal:** the recording process holds each piece of demodulated audio
-  back until the detector has judged the 0.25 s row it belongs to, and only passes it on
-  while that signal is above the end threshold (5 ms fade in/out). Recordings keep their
-  1.5 s hang tail; the live sound does not play it. Nothing is sent when nothing is on.
-- About 0.5 s behind real time (0.25 s row + 0.2 s jitter buffer in the browser).
+- **Sent at once, gated per slot** (5 ms fade in/out). Nothing is sent when nothing is on:
+  - **Envelope squelch** for strong signals: FM has a constant envelope whatever the
+    modulation, noise does not. `v = var(|z|²) / mean(|z|²)²` of the channel samples is
+    about 1.0 on noise and near 0 on a clean carrier (smoothed over 30 ms; opens under
+    0.45, about 6 dB SNR in the 8 kHz channel; closes over 0.65). A strong carrier that
+    drops is cut at once.
+  - **Weak signals** (under the noise in the 8 kHz channel, but seen by the detector in
+    its 244 Hz bins, which is about 15 dB more sensitive) follow the detector's latest
+    row verdict straight away. Cost: a short hiss tail at the end of a weak signal.
+  - A cut looks the same as a strong signal **fading** to weak. So when the detector
+    still says "on" for a whole row after a cut, the cut is undone and the signal plays
+    on as a weak one (about 0.5 s gap on a slow fade).
+  - The 0.1 s pre-roll is in the recording only, not in the live sound. Recordings keep
+    their 1.5 s hang tail; the live sound does not play it.
+- **About 0.15 s behind real time:** 40 ms blocks + a 0.1 s jitter buffer in the browser.
+  The browser keeps the queue short: over 0.2 s it plays 6 % fast until back, over 0.4 s
+  (a stall dumped a backlog) it drops the block, so the delay cannot creep up.
   12 kS/s 16-bit, about 24 kB/s per listener, only while a recorded signal is on.
 - How: `rec49_rec.py` gets `('iq', bytes, n_end)` and `('gate', n, {slot: open})`
   from the detector, mixes in `LiveAudio`, and sends `('audio', int16 bytes)` back on a
@@ -534,8 +546,10 @@ How it got to this design (December 2026), for anyone changing it:
 - **Recording is a switch, not a requirement.** Watching and listening without
   filling the disk is useful (testing, a known busy band), so recording off keeps
   the slots running for the live sound and only stops writing.
-- **Live sound gated by the detector,** not by a squelch on the audio: the detector
-  already knows when each carrier is on, so no hiss and no extra threshold to set.
+- **Live sound: low delay first.** The first version held the audio until the detector
+  had judged its 0.25 s row, and the browser queue had no catch-up. That was 0.5–2 s behind
+  OpenWebRX+, and the delay grew after every hiccup. Now an envelope squelch gates strong
+  signals at once and the detector's latest verdict covers weak ones (see Live sound).
 - **Test with the real thing.** Every DSP bug here passed synthetic tests and only
   showed on real signals; the method that found them was to capture the raw samples of
   a real transmission and replay them through the code, next to OpenWebRX+'s own audio.

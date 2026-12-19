@@ -1008,7 +1008,7 @@ class Engine:
 
     def rec_gate(self, t):
         """Live listening: this row's verdict per recording slot (above the end threshold
-        this row = open). The recording process holds the audio back until it gets this."""
+        this row = open). The recording process uses the latest one for weak signals."""
         if not self.slot_sig:
             return
         st = {s.slot: s.last >= t for s in self.signals.values() if s.slot is not None}

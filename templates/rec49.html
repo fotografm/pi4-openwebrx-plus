@@ -524,10 +524,15 @@ function playPCM(ab) {
     for (var i = 0; i < a.length; i++) ch[i] = a[i] / 32768;
     var src = actx.createBufferSource();
     src.buffer = b; src.connect(gnode);
-    var now = actx.currentTime;
-    if (playT < now + 0.02 || playT > now + 1.5) playT = now + 0.2;   // new burst (or drifted): 0.2 s jitter buffer
+    // keep the queue short: 0.1 s at the start of a burst; over 0.2 s play 6 % fast until
+    // back, over 0.4 s (a stall dumped a backlog) drop the block: the delay never creeps up
+    var now = actx.currentTime, ahead = playT - now, rate = 1.0;
+    if (ahead < 0.01) playT = now + 0.1;
+    else if (ahead > 0.4) return;
+    else if (ahead > 0.2) rate = 1.06;
+    src.playbackRate.value = rate;
     src.start(playT);
-    playT += b.duration;
+    playT += b.duration / rate;
 }
 if (soundOn) sndInit();
 sndShow();
