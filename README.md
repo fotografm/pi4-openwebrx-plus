@@ -346,6 +346,15 @@ overload rules, live sound, GPS position of every recording (port 8201).
   the raw level, not the learnt shape) and is cancelled only by a band switch or
   gain change (not by a floor jump: when portable the floor jumps often). Scan
   with the antenna connected, at the gain you use, and untick real transmitters.
+- **Status bar layout:** row 1 = readouts: GPS, Floor, Signals, REC, state on the left;
+  **Band** dropdown (with the bin width) in the centre; CPU and **Battery** pinned to the
+  right edge, like a laptop. Row 2 = settings and controls: Gain, Recording ON/OFF, Sound +
+  volume, Recordings, Calibrate birdies. Page width up to 1300 px; on a phone the chips wrap.
+- **Browser load:** the page gets about 4 updates a second (~18 KB/s). The waterfall
+  scrolls and paints only the new row (colours from a ready-made table), theme colours
+  are looked up once, and a **hidden tab draws nothing** (it keeps the data and redraws
+  once when shown again; live sound keeps playing). Measured in a test browser: about
+  5 % of a core, against about 10 % before (2026-12-20).
 - **GPS chip** first in the status line: lock YES (green) / NO (red) and satellites
   used / in view, from the GPS service (no position on this page). Frequency-axis
   labels are spaced by the canvas width (20, 40, 100 or 200 kHz), so they stay
@@ -595,6 +604,62 @@ How it got to this design (December 2026), for anyone changing it:
 - **Clock:** see [Clock](#clock).
 - **USB:** on a Pi 4 every USB 2 device is on bus 1 whatever the socket (VIA hub), so
   keep the GPS puck away from the SDR antenna and the dongle by **distance**.
+
+## UPS HAT (battery)
+
+Geekworm **X1209** UPS HAT with a 1-cell 3.7 V Li-ion pack (rated 5200 mAh / 19.24 Wh).
+The HAT boosts the cell to a steady 5.1 V (5.2 V measured at a USB port), so the
+supply no longer depends on the power bank or cable. **Never power the Pi through
+its own USB-C port while the HAT is fitted** (Geekworm's warning).
+
+- **Gauge:** MAX17043 on I²C bus 1 at **0x36** (VCELL reg 0x02: upper 12 bits x 1.25 mV;
+  SOC reg 0x04: high byte %). It measures voltage only, no current, so its % is an
+  estimate. **GPIO6** = input power present (high) / lost (low).
+- **`battguard`** (`/usr/local/sbin/battguard`, config `/etc/battguard.conf`, set up on
+  the Pi, not in this repo): reads the gauge every second and powers off cleanly when
+  input power is off and the cell stays under **3.50 V** (`THRESHOLD_V`) for **10 s**
+  (`HOLD_S`). **`ARMED=1`** since 2026-12-19 (`ARMED=0` = dry run, only logs). A failed
+  or impossible read is skipped; input power back resets it. Log:
+  `/var/log/battguard.log` (fsync'd, survives a power cut).
+- **`powerlog`**: a CSV a second in `/var/log/powerlog-*.csv` (throttled, core volts,
+  temperature, clock, load, battery V and %, mains), separate from the journal.
+- **Battery display** (`ups_batt.py`, in this repo): a **Battery** badge on the landing
+  page and a **Battery** chip in the recorder's status bar show the 60 s average cell
+  voltage and either **on mains** or the **time left** to battguard's 3.50 V shutdown
+  (green, amber at 40 min or less, red at 15 min or less; hidden with no HAT). The time
+  comes from a table measured on the 2026-12-20 run (7000 mAh-labelled pack, about
+  6.6 W from the battery), not from the gauge's %, and assumes that normal load.
+  Reads the gauge with smbus2 (`python3-smbus2`, users in the `i2c` group) and GPIO6
+  with `pinctrl`; never writes anything.
+- **Bootloader EEPROM** `POWER_OFF_ON_HALT=1` + `WAKE_ON_GPIO=0`: after a shutdown the
+  HAT cuts the power; the Pi starts by itself when the charger is plugged back in.
+- **Measured (2026-12-19):** the Pi + RTL-SDR + GPS with the recorder running draw
+  **4.9-6.7 W** at 5.02-5.08 V (USB meter, Pi powered directly). On the battery
+  (full to 3.36 V under load) it ran **1 h 28 min**, so the pack delivered about
+  **10 Wh**, roughly half its rating. That pack was returned (its level LEDs flickered
+  with the Pi's current peaks: high internal resistance).
+- **Measured (2026-12-20), 7000 mAh-labelled pack:** charger off 10:45, battguard's
+  clean shutdown at 3.495 V after **2 h 14 min**, then the HAT cut the power and
+  started the Pi again when the charger came back. About **14.7 Wh** to 3.50 V, so
+  about 15.5-16.5 Wh in all, **4,200-4,500 mAh** (60-65 % of the label). 60 s average
+  voltage: 4.00 V = 128 min left, 3.75 V = 83, 3.60 V = 42, 3.55 V = 23, 3.52 V = 8.
+- **Lessons:**
+  - **A full cell reads 4.205 V on charge and drops to ~3.83 V under load at once.**
+    The gauge % lags for a few minutes after the switch.
+  - **3.4 V under load is practically empty, and the HAT cuts out first.** On the
+    first run the battery reached 3.36 V under load at 22:25 and the power was cut
+    hard at about 22:26, before any guard shut the Pi down (the power log lost its
+    last 12 minutes of unwritten lines). The X1209 then switched the output back on
+    each time the unloaded cell recovered ("auto power-on"), so the Pi booted **44
+    times in 25 minutes**, each time collapsing about 11 s into the boot. The board's
+    cut-off is therefore about 3.35 V under load; a guard must shut down above it
+    (3.50 V). Disconnect the battery (or charge it) after a low-battery cut.
+  - **A boot loop can wipe the journal.** Every failed boot left an 8 MB journal file
+    and the 100 MB limit deleted the whole battery run; battguard's own fsync'd log
+    kept the evidence.
+  - **The gauge's % cannot be calibrated.** The MAX17043 measures voltage only, with a
+    fixed generic cell model, and never learns the pack: it read 104 % on charge and
+    3.7 % with 8 minutes left. Use the voltage, or the measured minutes-left table.
 
 ## Networking
 

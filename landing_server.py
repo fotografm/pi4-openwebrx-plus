@@ -22,6 +22,9 @@ from pathlib import Path
 
 from aiohttp import web
 
+from ups_batt import Batt      # X1209 UPS HAT: voltage + minutes left
+BATT = Batt()
+
 APP_DIR  = Path(__file__).resolve().parent
 TMPL_DIR = APP_DIR / 'templates'
 HOST     = socket.gethostname().split('.')[0]
@@ -152,6 +155,7 @@ def _get_status():
         'sdr':       _sdr_present(),
         'internet':  'default' in _run(['ip', 'route', 'show', 'default']),
         'gps':       _gps(),
+        'batt':      BATT.state(),
     }
 
 

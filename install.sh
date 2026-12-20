@@ -34,7 +34,7 @@ id "$U" >/dev/null 2>&1 || { echo "User '$U' does not exist"; exit 1; }
 echo "[1/8] Installing system packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
-apt-get install -y python3-aiohttp rfkill iw i2c-tools util-linux-extra \
+apt-get install -y python3-aiohttp python3-smbus2 rfkill iw i2c-tools util-linux-extra \
     systemd-timesyncd curl ca-certificates gpg
 apt-get clean
 

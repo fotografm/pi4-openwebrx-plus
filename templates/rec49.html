@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/static/raspi-style.css">
 <style>
 body { padding:16px; display:flex; flex-direction:column; align-items:center; gap:14px; }
-.wrap { width:100%; max-width:1100px; display:flex; flex-direction:column; gap:14px; }
+.wrap { width:100%; max-width:1300px; display:flex; flex-direction:column; gap:14px; }
 .page-title {
     font-size:11px; letter-spacing:6px; text-transform:uppercase;
     color:var(--muted); text-align:center; width:100%;
@@ -17,7 +17,15 @@ body { padding:16px; display:flex; flex-direction:column; align-items:center; ga
                    display:block; margin-bottom:4px; }
 .host { color:#66dd66; font-weight:bold; font-size:22px; letter-spacing:1px; text-transform:none; vertical-align:middle; }
 
-#status { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+#status { display:flex; flex-direction:column; gap:8px; }
+/* row 1 = readouts: left group, Band centred, Battery pinned right (like a laptop) */
+#readouts { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+#readouts .grp { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+#readouts .mid { margin:0 auto; }
+#readouts .right { margin-left:auto; }
+/* row 2 = settings and controls */
+#controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+@media (max-width:760px) { #readouts .mid, #readouts .right { margin:0; } }
 .chip { padding:4px 12px; border-radius:4px; font-size:12px; border:1px solid var(--border-dim);
         background:var(--panel); color:var(--muted); }
 .chip b { color:var(--value-white); }
@@ -74,20 +82,30 @@ td.x { cursor:pointer; color:var(--value-alert); text-align:center; }
 </div>
 
 <div id="status">
-    <span class="chip" id="s-gps" title="GPS lock and satellites (used / in view); no position on this page">GPS <b id="s-gpsv">&mdash;</b></span>
-    <span class="chip" id="state">&mdash;</span>
-    <span class="chip">Floor <b id="s-floor">&mdash;</b> dB</span>
-    <span class="chip">Signals <b id="s-n">&mdash;</b></span>
-    <span class="chip">Band <select id="band" title="Switches OpenWebRX+ to this band's profile (moves every OpenWebRX+ listener too)"></select></span>
-    <span class="chip">Gain <select id="gain" title="Saves this gain into the current band's OpenWebRX+ profile (live; every OpenWebRX+ listener hears it)"></select> dB</span>
-    <span class="chip">Bin <b id="s-bin">&mdash;</b> Hz</span>
-    <span class="chip">CPU <b id="s-cpu">&mdash;</b> %</span>
-    <button class="chip" id="recbtn" title="Recording on/off for everyone (kept over restarts). Off: signals are still detected, logged and shown, and the live sound still plays, but no MP3 is saved.">&mdash;</button>
-    <span class="chip" id="s-rec" title="recordings running / recording slots">REC <b id="s-recn">&mdash;</b></span>
-    <span class="chip" title="Live sound: the signals being recorded, mixed (silent when there is none). About 0.5 s behind."><button class="chip" id="sndbtn" style="border:none;padding:0 4px">&#128263; Sound off</button> <input type="range" id="vol" min="0" max="200" step="5" title="Volume"></span>
-    <a class="chip" id="reclink" href="#" style="text-decoration:none;color:var(--value-white)">&#127897; Recordings</a>
-    <button class="chip" id="calbtn" title="Measure and accept this band's birdies">Calibrate birdies</button>
-    <span id="reason"></span>
+    <div id="readouts">
+      <div class="grp left">
+        <span class="chip" id="s-gps" title="GPS lock and satellites (used / in view); no position on this page">GPS <b id="s-gpsv">&mdash;</b></span>
+        <span class="chip">Floor <b id="s-floor">&mdash;</b> dB</span>
+        <span class="chip">Signals <b id="s-n">&mdash;</b></span>
+        <span class="chip" id="s-rec" title="recordings running / recording slots">REC <b id="s-recn">&mdash;</b></span>
+        <span class="chip" id="state">&mdash;</span>
+      </div>
+      <div class="grp mid">
+        <span class="chip">Band <select id="band" title="Switches OpenWebRX+ to this band's profile (moves every OpenWebRX+ listener too)"></select> &middot; bins <b id="s-bin">&mdash;</b> Hz</span>
+      </div>
+      <div class="grp right">
+        <span class="chip">CPU <b id="s-cpu">&mdash;</b> %</span>
+        <span class="chip" id="s-batt" title="UPS HAT battery: 60 s average voltage; minutes left to the 3.50 V shutdown, measured at normal load">Battery <b id="s-battv">&mdash;</b></span>
+      </div>
+    </div>
+    <div id="controls">
+        <span class="chip">Gain <select id="gain" title="Saves this gain into the current band's OpenWebRX+ profile (live; every OpenWebRX+ listener hears it)"></select> dB</span>
+        <button class="chip" id="recbtn" title="Recording on/off for everyone (kept over restarts). Off: signals are still detected, logged and shown, and the live sound still plays, but no MP3 is saved.">&mdash;</button>
+        <span class="chip" title="Live sound: the signals being recorded, mixed (silent when there is none). About 0.5 s behind."><button class="chip" id="sndbtn" style="border:none;padding:0 4px">&#128263; Sound off</button> <input type="range" id="vol" min="0" max="200" step="5" title="Volume"></span>
+        <a class="chip" id="reclink" href="#" style="text-decoration:none;color:var(--value-white)">&#127897; Recordings</a>
+        <button class="chip" id="calbtn" title="Measure and accept this band's birdies">Calibrate birdies</button>
+        <span id="reason"></span>
+    </div>
 </div>
 
 <div class="panel">
@@ -145,7 +163,11 @@ var last = null, peak = [], wfData = [];
 var cb = document.getElementById('bars'), cw = document.getElementById('wf');
 
 function fmtMHz(hz) { return (hz / 1e6).toFixed(4); }
-function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+var cssCache = {};                 // theme colours never change: look each up once, not on every draw
+function css(v) {
+    if (!(v in cssCache)) cssCache[v] = getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+    return cssCache[v];
+}
 
 function fit(c) {
     var r = c.getBoundingClientRect(), d = window.devicePixelRatio || 1;
@@ -220,7 +242,7 @@ function drawBars(m) {
     cb._geo = {L: L, pw: pw, lo: m.lo, hi: m.hi, n: n};
 }
 
-var wfImg = null, wfOff = document.createElement('canvas');
+var wfOff = document.createElement('canvas'), wfDirty = true, wfRow = null;
 function wfColour(v) {             // 0..30 dB -> dark blue .. green .. yellow .. white
     var x = Math.min(1, Math.max(0, v / 30));
     if (x < 0.1) return [8, 8, 24];
@@ -228,23 +250,34 @@ function wfColour(v) {             // 0..30 dB -> dark blue .. green .. yellow .
     if (x < 0.7) { var b = (x - 0.4) / 0.3; return [Math.round(100 + 120 * b), 220, 80]; }
     var c = (x - 0.7) / 0.3; return [255, 255, Math.round(80 + 175 * c)];
 }
+// colour table in 0.1 dB steps (0..30 dB), built once: no colour maths per pixel
+var WF_LUT = new Uint8Array(301 * 3);
+for (var q = 0; q <= 300; q++) { var cq = wfColour(q / 10); WF_LUT[q * 3] = cq[0]; WF_LUT[q * 3 + 1] = cq[1]; WF_LUT[q * 3 + 2] = cq[2]; }
+function wfPaintRow(ctx, row, y, n) {          // one waterfall row into the offscreen canvas
+    if (!wfRow || wfRow.width !== n) wfRow = ctx.createImageData(n, 1);
+    var px = wfRow.data;
+    for (var i = 0; i < n; i++) {
+        var k = row ? Math.min(300, Math.max(0, Math.round(row[i] * 10))) * 3 : 0, o = i * 4;
+        px[o] = WF_LUT[k]; px[o + 1] = WF_LUT[k + 1]; px[o + 2] = WF_LUT[k + 2]; px[o + 3] = 255;
+    }
+    ctx.putImageData(wfRow, 0, y);
+}
 
-function drawWf(m) {
+function wfAdd(m) {                // keep the history even while the tab is hidden
     wfData.unshift(m.wf);
     if (wfData.length > WF_ROWS) wfData.length = WF_ROWS;
-    var n = m.wf.length;
-    if (wfOff.width !== n || wfOff.height !== WF_ROWS) { wfOff.width = n; wfOff.height = WF_ROWS; }
-    var ctx = wfOff.getContext('2d');
-    if (!wfImg || wfImg.width !== n) wfImg = ctx.createImageData(n, WF_ROWS);
-    var px = wfImg.data;
-    for (var r = 0; r < WF_ROWS; r++) {
-        var row = wfData[r];
-        for (var i = 0; i < n; i++) {
-            var col = row ? wfColour(row[i]) : [8, 8, 24], o = (r * n + i) * 4;
-            px[o] = col[0]; px[o + 1] = col[1]; px[o + 2] = col[2]; px[o + 3] = 255;
-        }
+}
+
+function drawWf(m) {
+    var n = m.wf.length, ctx = wfOff.getContext('2d');
+    if (wfOff.width !== n || wfOff.height !== WF_ROWS) { wfOff.width = n; wfOff.height = WF_ROWS; wfDirty = true; }
+    if (wfDirty) {                 // full repaint: first frame, band change, back from a hidden tab
+        for (var r = 0; r < WF_ROWS; r++) wfPaintRow(ctx, wfData[r], r, n);
+        wfDirty = false;
+    } else {                       // normal update: scroll down one row, paint only the new one
+        ctx.drawImage(wfOff, 0, 0, n, WF_ROWS - 1, 0, 1, n, WF_ROWS - 1);
+        wfPaintRow(ctx, wfData[0], 0, n);
     }
-    ctx.putImageData(wfImg, 0, 0);
     // same horizontal span as the bar graph: bins run from the first to the last
     // watched bin centre, the bars from lo to hi
     var d = fit(cw), out = cw.getContext('2d'), g = cb._geo;
@@ -257,6 +290,7 @@ function drawWf(m) {
     out.drawImage(wfOff, 0, 0, n, WF_ROWS, x0, 0, x1 - x0, cw.height);
 }
 
+function battMins(n) { return n >= 60 ? Math.floor(n / 60) + ' h ' + (n % 60) + ' min' : n + ' min'; }
 function setText(id, v) { document.getElementById(id).textContent = v; }
 
 function tables(m) {
@@ -357,7 +391,7 @@ function onMsg(m) {
     fillGain(m);
     if (!m.bars) { setText('s-n', '0'); return; }
     if (m.band !== shownBand) {           // new band: clear peak hold and waterfall
-        shownBand = m.band; peak = []; peakT = []; wfData = [];
+        shownBand = m.band; peak = []; peakT = []; wfData = []; wfDirty = true;
     }
     last = m;
     setText('s-floor', m.floor_db.toFixed(1));
@@ -368,6 +402,14 @@ function onMsg(m) {
     setText('s-gpsv', !gp ? 'service off' : !gp.present ? 'not plugged in' : !gp.alive ? 'no data' :
             (gp.fix ? 'lock YES' : 'lock NO') + ' \u00b7 ' + (gp.sats || 0) + '/' + (gp.view || 0) + ' sats');
     ge.style.background = gp && gp.present && gp.alive ? (gp.fix ? '#1f5f1f' : '#6a1f1f') : '';
+    var bt = m.batt, be = document.getElementById('s-batt');
+    be.style.display = bt && bt.present ? '' : 'none';
+    if (bt && bt.present) {
+        setText('s-battv', bt.v.toFixed(2) + ' V \u00b7 ' + (bt.mains ? 'on mains' :
+                bt.mins === null ? 'over 2 h left' : battMins(bt.mins) + ' left'));
+        be.style.background = bt.mains ? '' : bt.mins !== null && bt.mins <= 15 ? '#6a1f1f' :
+                              bt.mins !== null && bt.mins <= 40 ? '#5f4a12' : '#1f5f1f';
+    }
     setText('s-recn', m.record === false ? 'off' : (m.rec_busy || 0) + '/' + (m.rec_slots || 0));
     if (m.record !== undefined) {
         recOn = m.record;
@@ -376,6 +418,8 @@ function onMsg(m) {
     }
     document.getElementById('s-rec').className = 'chip' + (m.rec_busy ? ' on' : '');
     setText('barkhz', (m.bar_hz / 1000).toString());
+    wfAdd(m);
+    if (document.hidden) { wfDirty = true; return; }   // background tab: collect, draw nothing
     drawBars(m); drawWf(m); tables(m); calibration(m);
 }
 
@@ -556,6 +600,9 @@ function connect() {
 connect();
 document.getElementById('reclink').href = 'http://' + location.hostname + ':8200/recordings';
 window.addEventListener('resize', function () { if (last) drawBars(last); });
+document.addEventListener('visibilitychange', function () {   // back to the tab: one full redraw
+    if (!document.hidden && last) { wfDirty = true; drawBars(last); drawWf(last); tables(last); calibration(last); }
+});
 </script>
 <script src="/static/textsize.js"></script>
 </body>

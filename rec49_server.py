@@ -82,6 +82,9 @@ GPS_SHM = '/dev/shm/raspi88-gps.json'      # written every second by gps_server.
 
 GPS_BADGE = {'v': None}
 
+from ups_batt import Batt                  # X1209 UPS HAT: voltage + minutes left (status bar)
+BATT = None
+
 def gps_badge_poll():
     """Lock + satellites from gps_server (:8201) every 2 s, for the live page's GPS chip
     (no coordinates: the live page may be screenshotted)."""
@@ -908,7 +911,7 @@ class Engine:
                             'recording OFF: watching and live sound only, nothing is saved',
                 'birdies': self.band.get('birdies', []),
                 'birdie_margin_db': self.c['birdie_margin_db'], 'scan': self.scan_live(),
-                'gps': GPS_BADGE['v']}
+                'gps': GPS_BADGE['v'], 'batt': BATT.state() if BATT else None}
 
     # ── recording control (the work itself is in the recording process) ──────
     def ring_add(self, d, sr):
@@ -1327,6 +1330,8 @@ async def on_startup(app):
             loop.call_soon_threadsafe(lambda: asyncio.ensure_future(send_audio(b)))
     eng.audio_out = audio_out
     threading.Thread(target=gps_badge_poll, daemon=True).start()
+    global BATT
+    BATT = Batt()
     threading.Thread(target=eng.reader, daemon=True).start()
     threading.Thread(target=eng.worker, daemon=True).start()
     app['owrx_task'] = asyncio.ensure_future(watch_owrx(eng))
