@@ -104,12 +104,19 @@ not in its middle: the DC line and the mirror images then fall outside the band.
 |---|---|---|
 | 49.80-50.00 MHz | 50.02 MHz | 20 kHz above the band |
 | 446.00-446.20 MHz | 446.25 MHz | 50 kHz above the band |
-| 70.00-70.50 MHz | 70.25 MHz | **inside** the band |
+| 70.00-70.50 MHz | 70.00 MHz (1.2 MS/s) | at the band's bottom edge |
 
-The 4 m band is 500 kHz wide. At 1.0 MS/s it can't be put to one side without its far
-edge reaching the dongle's filter roll-off, so its profile is tuned to the middle and
-the detector ignores ±3 kHz around 70.250 MHz (`dc_guard_hz`); a strong signal's mirror
-image can show up inside the band there.
+The 4 m band is 500 kHz wide. At 1.0 MS/s, with the centre at 70.0 MHz, the dongle
+would deliver only up to 70.5 MHz, right at its filter edge (and the recorder allows
+only 45 %, 70.45 MHz). So the `70` profile runs at **1.2 MS/s** with the centre at
+**70.000 MHz**: the DC line sits at the band's bottom edge (the detector ignores ±3 kHz
+around it, `dc_guard_hz`), mirror images of signals in the band fall below 70.0, outside
+it, and the band reaches 0.5 MHz = 42 % of the sample rate. **Measured** (2026-12-21,
+antenna noise, 25 kHz steps relative to the centre region): flat within about ±1.5 dB
+from 70.000 to 70.525 MHz, then -2 to -2.5 dB at 70.525-70.6 (and -2.4 to -3.5 dB below
+69.5 on the other side). So the whole band, including 70.450, is inside the flat part.
+Before 2026-12-21 the profile was centred at 70.25 MHz (1.0 MS/s), with the DC line in
+the middle of the band.
 
 **For a new band:** tune its profile so the band sits to one side of the centre, clear
 of the DC line by a few tens of kHz, and within about ±45 % of the sample rate (the
@@ -367,7 +374,7 @@ Order of trust: **NTP > RTC > browser.**
   `bias_tee` key).
 - Profile `446`: 446.25 MHz, 1.0 MS/s, NFM from 446.100, for the recorder's
   PMR446 band (made in the admin pages).
-- Profile `70`: 70.25 MHz, 1.0 MS/s (was 70.4 MHz, 2.4 MS/s), NFM from 70.360, for the recorder's 4 m
+- Profile `70`: 70.00 MHz, 1.2 MS/s (was 70.25 MHz at 1.0 MS/s, first 70.4 MHz at 2.4 MS/s), NFM from 70.360, for the recorder's 4 m
   band (made in the admin pages).
 - **Stop openwebrx before editing settings.json**: it rewrites the file on
   start.
@@ -387,16 +394,18 @@ judgement about modulation, and reports its exact carrier frequency. Bands:
 |---|---|---|
 | 49.80-50.00 MHz | `50` | 50.02 MHz, 1.0 MS/s |
 | 446.00-446.20 MHz (PMR446) | `446` | 446.25 MHz, 1.0 MS/s |
-| 70.00-70.50 MHz (4 m) | `70` | 70.25 MHz, 1.0 MS/s |
+| 70.00-70.50 MHz (4 m) | `70` | 70.00 MHz, 1.2 MS/s |
 
 Each band = one OpenWebRX+ profile (matched by profile name). The DC line and
 the dongle's mirror images of the band fall outside it in the `50` and `446`
-profiles. In `70` (500 kHz wide, so at 1.0 MS/s the centre has to be in the middle to
-keep the band edges clear of the dongle's filter roll-off) the DC line (70.250 MHz)
-is inside the band: the detector skips ±3 kHz around it (`dc_guard_hz`), and a strong
-signal's weak mirror image lands at the same distance on the other side of 70.25,
-also in the band. At 2.4 MS/s (the profile's first setting) the recorder used about
-37 % of a core; at 1.0 MS/s about 19 %, like the other bands.
+profiles. In `70` the DC line is at the band's bottom edge, 70.000 MHz (the detector
+skips ±3 kHz around it, `dc_guard_hz`), and mirror images fall below the band (see
+*DC line and profile tuning*). Bins there are 293 Hz (1.2 MS/s / 4096). At 2.4 MS/s
+(the profile's first setting) the recorder used about 37 % of a core; at 1.0 MS/s
+about 19 %, like the other bands; 1.2 MS/s should cost about a fifth more than 1.0 (not measured).
+Note: `ps` keeps showing the connector's first `-s` (sample rate) and `-f` after a
+profile switch; OpenWebRX+ changes both through the control port. The recorder takes
+the real values from OpenWebRX+'s websocket config.
 **Built:** live detection, MP3 recording of every signal, birdie calibration,
 overload rules, live sound, GPS position of every recording (port 8201).
 
