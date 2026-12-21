@@ -92,6 +92,29 @@ own profile menu does (this moves every OpenWebRX+ listener, as there is only on
    NFM mode, and writes an MP3 that starts 0.1 s before the detection and ends 0.2 s
    after the carrier goes. Long signals are split into 5-minute parts.
 
+### DC line and profile tuning
+
+An RTL-SDR always shows a spike at its exact tuning frequency, the **DC line**: a small
+DC offset in its I/Q samples, which the detector would see as a permanent carrier. A
+strong signal also makes a weak **mirror image** at the same distance on the other side
+of the tuning frequency. So each band's OpenWebRX+ profile is tuned **beside** the band,
+not in its middle: the DC line and the mirror images then fall outside the band.
+
+| Band | Profile centre | DC line |
+|---|---|---|
+| 49.80-50.00 MHz | 50.02 MHz | 20 kHz above the band |
+| 446.00-446.20 MHz | 446.25 MHz | 50 kHz above the band |
+| 70.00-70.50 MHz | 70.25 MHz | **inside** the band |
+
+The 4 m band is 500 kHz wide. At 1.0 MS/s it can't be put to one side without its far
+edge reaching the dongle's filter roll-off, so its profile is tuned to the middle and
+the detector ignores ±3 kHz around 70.250 MHz (`dc_guard_hz`); a strong signal's mirror
+image can show up inside the band there.
+
+**For a new band:** tune its profile so the band sits to one side of the centre, clear
+of the DC line by a few tens of kHz, and within about ±45 % of the sample rate (the
+recorder checks this).
+
 ### Reading the live page (port 8200)
 
 - **Status bar, top row (readouts):** GPS lock and satellites; **Floor** (the band's
