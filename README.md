@@ -143,7 +143,7 @@ Imager 2.x, or fix the card by hand on the PC, card mounted:
 | 8200 | Statistical spectrum recorder: live bins, signals; `/recordings` (optional, `install-rec49.sh`) | user |
 | 8201 | GPS + map: GPS status, track, recordings on the map (optional, `install-gps.sh`) | user |
 
-Landing buttons open in new tabs: **OpenWebRX+**, **Statistical spectrum recorder**,
+Landing buttons open in new tabs: **Statistical spectrum recorder**, **OpenWebRX+**,
 **Recordings**, **Map**, **Terminal**, **Services**, plus **Restart** and **Power off** (with confirm).
 
 Every page shows the hostname first in bold green and has an
@@ -631,6 +631,13 @@ its own USB-C port while the HAT is fitted** (Geekworm's warning).
   6.6 W from the battery), not from the gauge's %, and assumes that normal load.
   Reads the gauge with smbus2 (`python3-smbus2`, users in the `i2c` group) and GPIO6
   with `pinctrl`; never writes anything.
+- **Shutdown with external power:** while the 12 V DC jack or USB-C input is connected
+  the X1209 keeps its 5 V output on after the Pi halts (it is a UPS; no GPIO or software
+  control of the output exists). On battery only it cuts the power. So the landing page's
+  Power off confirmation warns, in red, when external power is present: with a battery
+  fitted "Remove external power before shutting down, otherwise the Pi remains with power
+  on"; with no battery (the gauge answers but reads 0 V) "shut down first, then remove
+  the power". `ups_batt.py` reports `hat` (gauge answers on I2C) for this.
 - **Bootloader EEPROM** `POWER_OFF_ON_HALT=1` + `WAKE_ON_GPIO=0`: after a shutdown the
   HAT cuts the power; the Pi starts by itself when the charger is plugged back in.
 - **Measured (2026-12-19):** the Pi + RTL-SDR + GPS with the recorder running draw

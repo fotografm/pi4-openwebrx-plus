@@ -11,7 +11,8 @@ minutes left come from a table measured on 2026-12-20: the 7000 mAh-labelled pac
 Pi + RTL-SDR + GPS at about 6.6 W, from 4.05 V down to battguard's shutdown at 3.50 V.
 The voltage is a 60 s average, because the Pi's current peaks make it jump by ~10 mV.
 
-Batt().state() -> {'present', 'v', 'mains', 'mins'}   (thread samples every 2 s)
+Batt().state() -> {'hat', 'present', 'v', 'mains', 'mins'}   (thread samples every 2 s)
+hat = the gauge answers on I2C (with 12 V and no battery it answers and reads 0 V).
 """
 import subprocess
 import threading
@@ -54,7 +55,7 @@ def _mains():
 class Batt:
     def __init__(self):
         self.q = deque()
-        self.st = {'present': False, 'v': None, 'mains': None, 'mins': None}
+        self.st = {'hat': False, 'present': False, 'v': None, 'mains': None, 'mins': None}
         self.lock = threading.Lock()
         threading.Thread(target=self._run, daemon=True).start()
 
@@ -69,9 +70,10 @@ class Batt:
                 if bus is None:
                     bus = SMBus(BUS)
                 v = _read_v(bus)
+                hat = True
                 ok = 2.5 < v < 4.5
             except Exception:
-                ok = False
+                hat = ok = False
                 try:
                     bus.close()
                 except Exception:
@@ -85,10 +87,10 @@ class Batt:
                 self.q.popleft()
             if self.q:
                 avg = sum(x for _, x in self.q) / len(self.q)
-                st = {'present': True, 'v': round(avg, 3), 'mains': mains,
+                st = {'hat': hat, 'present': True, 'v': round(avg, 3), 'mains': mains,
                       'mins': None if mains else minutes_left(avg)}
             else:
-                st = {'present': False, 'v': None, 'mains': mains, 'mins': None}
+                st = {'hat': hat, 'present': False, 'v': None, 'mains': mains, 'mins': None}
             with self.lock:
                 self.st = st
             time.sleep(2)
