@@ -20,8 +20,138 @@ has internet, passthrough for hotspot clients.
 | Hotspot | onboard wlan0, SSID `raspi88`, WPA2 password from `secrets.env`, 2.4 GHz ch 6, Pi = **10.42.0.1** |
 | SDR | RTL-SDR (RTL2832U), OpenWebRX+ on :8073, bias-tee OFF |
 | Clock | DS3231 RTC on I²C (`dtoverlay=i2c-rtc,ds3231`), NTP over Ethernet |
+| GPS (optional) | VK-162 G-Mouse USB GPS (u-blox 7), port 8201 |
+| Power (optional) | Geekworm X1209 UPS HAT + 1-cell Li-ion pack, fed by a power bank or 12 V |
 
 ![Live page on PMR446: two signals at 446.044 and 446.181 MHz, bars with peak ticks, waterfall, signals table](docs/recorder-446.png)
+
+## How it works
+
+### The idea
+
+A normal SDR receiver listens to one frequency at a time, or watches a fixed list of
+channels. That misses carriers between channels, and a strong signal shows up on its
+neighbouring channels too. This project instead watches **every 244 Hz slice ("bin") of
+a whole band, four times a second**, works out the noise floor of each bin, and treats
+anything that stands clearly above that floor as a signal, whether it carries speech,
+data or nothing at all (a blank carrier). Neighbouring bins that are on together are
+one signal, so each transmitter appears once, at its real carrier frequency.
+
+Nothing judges whether a signal is "interesting": no squelch, no voice detection.
+Every signal over the threshold is shown, logged and (with Recording ON) recorded.
+
+### The signal path
+
+    antenna
+       │
+    RTL-SDR dongle  ── USB ──►  rtl_connector (part of OpenWebRX+)
+                                   │  raw I/Q samples, 1.0 MS/s
+                   ┌───────────────┴────────────────┐
+                   ▼                                ▼
+            OpenWebRX+ (:8073)            recorder rec49_server.py (:8200)
+            waterfall, demodulators,      read-only copy of the same samples
+            its own web page              │
+                                          ├─ FFT 4096 → 244 Hz bins, 0.25 s rows
+                                          ├─ noise floor per bin, SNR per bin
+                                          ├─ bins → signals (start / end rules)
+                                          ├─ live page: bars, waterfall, tables
+                                          └─ recording process rec49_rec.py
+                                               ├─ 8 kHz FM channel per signal (3 slots)
+                                               ├─ MP3 files + daily.mp3 (lame)
+                                               └─ live sound to the browser
+
+            gps_server.py (:8201) ── position of each recording, track, map, clock
+
+**One dongle, shared.** An RTL-SDR can only be opened by one program. OpenWebRX+ owns
+it; its `rtl_connector` hands the raw samples to OpenWebRX+ over a local TCP data port.
+The recorder connects to that same data port and reads a copy. It never sends commands
+to the dongle, so OpenWebRX+ keeps working normally and both run at the same time.
+To change band, the recorder asks OpenWebRX+ to switch profile, exactly as OpenWebRX+'s
+own profile menu does (this moves every OpenWebRX+ listener, as there is only one dongle).
+
+### What the recorder does, four times a second
+
+1. **Spectrum:** about 60 FFTs of 4096 points are averaged into one row of 244 Hz bins
+   (about 820 bins across a 200 kHz band). Averaging makes the noise smooth, so a fixed
+   threshold means the same thing everywhere.
+2. **Noise floor:** for each bin, the floor is the **median of all bins in that row**
+   (this follows a moving antenna at once, because wideband noise lifts every bin) plus
+   that bin's **shape**: the dongle's passband ripple and any steady interference,
+   learnt slowly from bins with nothing on them. Accepted birdies (see *Calibrate
+   birdies*) raise the floor where they are.
+3. **SNR** of each bin = its level minus its floor, in dB.
+4. **Signals:** a signal **starts** when bins are **6 dB** over the floor and **ends**
+   when they have been under **3 dB** for **1.5 s**. Bins over the end threshold that
+   touch (gaps up to 1 kHz) are one signal. Its frequency is the power centre of its bins.
+   Very short blips (under 0.5 s) are not logged.
+5. **Overload check:** a very strong nearby transmitter overloads the dongle and makes
+   false signals across the band. New signals that appear while that happens, and are
+   much weaker, are marked "overload" and not recorded.
+6. **Recording:** a new signal gets one of **3 recording slots**. The recording process
+   cuts an 8 kHz channel around it, demodulates FM, filters the audio like OpenWebRX+'s
+   NFM mode, and writes an MP3 that starts 0.1 s before the detection and ends 0.2 s
+   after the carrier goes. Long signals are split into 5-minute parts.
+
+### Reading the live page (port 8200)
+
+- **Status bar, top row (readouts):** GPS lock and satellites; **Floor** (the band's
+  median level, dB); **Signals** (how many are on now); **REC** (recordings running /
+  slots); the state (RUNNING, WARMUP while the floor shape is learnt after a start, band
+  switch or gain change, SWITCHING, PAUSED when OpenWebRX+ is on a profile with no band,
+  NO SDR). In the centre the **Band** dropdown and the bin width; on the right **CPU**
+  and, with the UPS HAT, **Battery** (voltage and time left).
+- **Status bar, second row (controls):** **Gain** (saved into the band's OpenWebRX+
+  profile), **Recording ON/OFF**, **Sound** on/off with volume (hear the signals being
+  recorded), **Recordings** (opens the recordings page), **Calibrate birdies**.
+- **Bar graph:** one bar per kHz across the band. The height is the SNR of the strongest
+  244 Hz bin in that kHz, coloured by SNR. A white tick holds each bar's peak for 2 s.
+  The **green dashed line** is the start threshold (6 dB), the **orange** one the end
+  threshold (3 dB). **Purple strips** mark accepted birdies. A **red triangle** above a
+  signal means it is being recorded (green = heard only, with Recording OFF). Hover for
+  the frequency.
+- **Waterfall:** the last 30 s, newest at the top, one line every 0.25 s, at the full
+  244 Hz resolution and lined up under the bars. Dark blue = floor, then green, yellow
+  and white up to 30 dB SNR. A blank carrier is a thin straight line; FM speech is a
+  wider band that comes and goes.
+- **Signals now:** each signal that is on: its frequency (median over its life and now),
+  SNR now and maximum, how long it has been on, and its recording state (REC, REC p2,
+  listen, capped, overload).
+- **Recent signals:** signals of this band that have ended: time, frequency, length,
+  maximum and mean SNR.
+
+### Software modules
+
+**In this repository** (Python 3, all web servers use aiohttp):
+
+| File | What it does |
+|---|---|
+| `rec49_server.py` | The recorder's main process (port 8200): reads the samples from OpenWebRX+'s connector, FFT and noise floor, finds signals, overload and birdie rules, talks to OpenWebRX+ (band and gain), serves the live page, the recordings page and their API, starts the recording process |
+| `rec49_rec.py` | The recording process (its own CPU core): keeps the last moments of samples, demodulates up to 3 signals at once, writes MP3 parts through `lame`, mixes the live sound |
+| `rec49_dsp.py` | The signal processing for recording (numpy only): shared fast-convolution channelizer, 8 kHz channel filter, FM discriminator, OpenWebRX+-style audio filter |
+| `rec49_store.py` | Recordings on disk: file names, `index.jsonl`, the joined `daily.mp3`, deleting, saving parts left open by a power cut |
+| `gps_server.py` | GPS + map (port 8201): reads the USB GPS (pyserial, NMEA), sets the clock without internet, logs the track (JSONL + GPX), serves the map with a local tile cache |
+| `ups_batt.py` | Reads the UPS HAT's battery gauge (I²C, smbus2) and the input-power pin: voltage and time left, for the landing page and the recorder |
+| `landing_server.py` | Landing page (port 80): status badges, buttons to every page, Restart / Power off |
+| `services_server.py` | Services page (port 8098, runs as root): start / stop / restart the services, clock, power |
+| `terminal_server.py` | Browser terminal (port 8096): a shell in the browser through xterm.js |
+| `templates/` | The HTML pages (`rec49.html` live page, `rec49-recordings.html`, `gps-map.html`, `landing.html`, `services.html`, `terminal.html`) |
+| `static/` | Shared style, the A−/A+ text-size control, bundled xterm.js and Leaflet (no internet needed) |
+| `config/` | Default settings: `rec49-settings.json` (bands, thresholds, recording), `owrx-settings.json` (first OpenWebRX+ setup) |
+| `systemd/`, `udev/`, `rtc/` | Services, dongle replug handling (restarts OpenWebRX+ when an RTL-SDR is plugged in), RTC load / save |
+| `install*.sh`, `deploy.sh` | Install scripts (run on the Pi) and the copy-and-run helper (run on the PC) |
+
+**From outside** (installed by the scripts):
+
+| Software | Used for |
+|---|---|
+| OpenWebRX+ (luarvique packages) with `rtl_connector` / `rtl-sdr` | Owns the dongle, waterfall and listening in the browser, band profiles |
+| Python 3: `aiohttp`, `numpy`, `smbus2`, `pyserial` | Web servers, signal processing, battery gauge, GPS |
+| `lame` | MP3 encoding |
+| NetworkManager | The Wi-Fi hotspot and its DHCP / NAT |
+| systemd | Running and restarting every service, the hardware watchdog |
+| Leaflet 1.9.4, xterm.js (bundled) | The map and the browser terminal |
+| OpenStreetMap tiles | Map background, cached on the Pi for use without internet |
+
 
 ## Install
 
@@ -34,6 +164,7 @@ The scripts copy themselves to the Pi; git is not needed on the Pi.
 - RTL-SDR dongle (RTL2832U) and antenna
 - DS3231 RTC module on the I²C pins (for another chip, change `RTC_CHIP`
   at the top of `install.sh`)
+- Optional: a USB GPS (u-blox, e.g. VK-162) and a Geekworm X1209 UPS HAT with a battery
 - Ethernet cable to a router with internet (needed for the install)
 - A Linux PC with `ssh`, `git` and an SSH key (`ssh-keygen -t ed25519` if
   you have none)
@@ -87,6 +218,7 @@ set at the top of `install.sh`; change them there if needed.
     ssh user@198.51.100.200 sudo reboot
     ./deploy.sh 198.51.100.200 install-owrx.sh
     ./deploy.sh 198.51.100.200 install-rec49.sh
+    ./deploy.sh 198.51.100.200 install-gps.sh
 
 1. Updates the OS.
 2. Base install: hotspot, RTC, landing / terminal / services pages,
@@ -95,6 +227,7 @@ set at the top of `install.sh`; change them there if needed.
 4. OpenWebRX+ (keep the dongle plugged in).
 5. Optional: the statistical spectrum recorder (port 8200, see below). Installs
    `python3-numpy` + `lame` and turns on OpenWebRX+ always-on.
+6. Optional: GPS + map (port 8201, see below). Installs `python3-serial`.
 
 `deploy.sh` copies the repo (including `secrets.env`) to `~/pi4-openwebrx-plus`
 on the Pi and runs the script there with sudo; it asks for your password if
@@ -704,3 +837,73 @@ documentation ranges 192.0.2.x / 198.51.100.x / 203.0.113.x. Give your own
 addresses on the command line, or copy `site.env.example` to `site.env` next
 to the scripts and fill it in once. `site.env` is listed in `.gitignore`, so it
 never ends up in git.
+
+## Running it on other machines
+
+The recorder, the GPS map and OpenWebRX+ are ordinary Linux software. They do not need a
+Raspberry Pi: any 64-bit Debian or Ubuntu machine (arm64 or x86-64) with an RTL-SDR
+can run them, and a PC has more CPU to spare. This has not been tested here, so expect
+to adjust paths and service files.
+
+- **Don't run `install.sh` on a PC.** It is written for Raspberry Pi OS: it edits
+  `/boot/firmware/config.txt` (RTC overlay), sets up the hardware watchdog, and turns
+  `wlan0` into a hotspot, **deleting any Wi-Fi client connection it finds**. On a PC,
+  install the parts by hand instead:
+  1. OpenWebRX+ from the luarvique packages (`install-owrx.sh` shows the steps:
+     repository, `openwebrx` + `rtl-sdr`, DVB-T driver blacklist, bias-tee off).
+  2. `sudo apt install python3-aiohttp python3-numpy python3-serial python3-smbus2 lame`.
+  3. Copy the repository to the user's home, adjust `User=` and the paths in
+     `systemd/pi4owrx-rec49.service` (and `pi4owrx-gps.service` for a GPS), enable them,
+     and turn on OpenWebRX+'s always-on (as `install-rec49.sh` does).
+- **What is Pi-only and simply missing elsewhere:** the hotspot (needs a Wi-Fi adapter
+  that can be an access point), the RTC module, the Power badge (`vcgencmd`), the UPS
+  HAT battery display (hidden when there is no gauge), the landing page's temperature.
+  The recorder and the map don't depend on any of them.
+- **On a Proxmox server:** run it in a Debian VM with the RTL-SDR passed through as a
+  USB device (pass it by USB port, so a replugged or replaced dongle still arrives in
+  the VM). Give the VM 2 cores. An LXC container also works, but then the DVB-T driver
+  must be blacklisted on the Proxmox host itself, and the container needs access to the
+  USB device. There is no hotspot, RTC or battery in a VM; open the pages over the LAN.
+
+## Running it from Windows
+
+**The simplest way: Windows as the PC, the Pi runs everything.** Install from Windows
+and use any Windows browser for the pages. You need:
+
+1. **Raspberry Pi Imager** for Windows (raspberrypi.com/software) to flash the card, as
+   in *Install* step 2.
+2. **An SSH key.** Windows 10 and 11 include OpenSSH. In PowerShell:
+   `ssh-keygen -t ed25519`, then paste the contents of
+   `C:\Users\<you>\.ssh\id_ed25519.pub` into Imager's SSH setting.
+3. **A bash shell to run `deploy.sh`,** one of:
+   - **WSL** (Windows Subsystem for Linux): in PowerShell as administrator,
+     `wsl --install`, restart, open Ubuntu. Then follow *Install* exactly as on Linux
+     (copy your key into WSL's `~/.ssh` or make a new one there). This is the most
+     reliable choice.
+   - **Git for Windows** (git-scm.com): its **Git Bash** has bash, ssh, scp and tar,
+     which is all `deploy.sh` needs.
+4. **Keep Linux line endings.** Git for Windows converts files to Windows line endings
+   by default, and the scripts then fail on the Pi with errors like `$'\r': command not
+   found`. Clone with:
+
+       git clone -c core.autocrlf=false https://github.com/fotografm/pi4-openwebrx-plus.git
+
+   and edit `secrets.env` with an editor that keeps Linux line endings (VS Code,
+   Notepad++, or `nano` in WSL). Inside WSL this problem does not arise.
+5. **Use it:** join the `raspi88` Wi-Fi from the Windows laptop and open
+   `http://10.42.0.1/`, or use the Pi's address on the wired network. Chrome, Edge,
+   Firefox and Brave all work. In Brave, allow autoplay for the recorder page
+   (address-bar shield) or the recordings need two clicks to play.
+
+**Running the whole system on a Windows PC (no Pi)** is not possible directly:
+OpenWebRX+ only runs on Linux. It can run in Linux on the same PC, untested here:
+
+- **WSL 2** with **usbipd-win** (github.com/dorssel/usbipd-win) to hand the RTL-SDR to
+  WSL (`usbipd list`, `usbipd bind --busid <id>`, `usbipd attach --wsl --busid <id>`), with systemd turned on in WSL; then
+  install as in *Running it on other machines*. The dongle has to be attached again
+  after every replug or restart.
+- Or a **Linux virtual machine** with USB passthrough (VirtualBox or VMware
+  Workstation; Hyper-V has no USB passthrough).
+
+Either way, the pages are then opened at `http://localhost:8200/` and so on, and there
+is no hotspot, RTC or battery.
