@@ -570,6 +570,10 @@ overload rules, live sound, GPS position of every recording (port 8201).
     5 minutes. The signal that gives its slot away is capped for **its own
     life only**; that cap is not remembered when it ends.
   - Band switch, gain change or a new connector session closes every recording.
+  - **Leaving RUNNING** (PAUSED on a profile with no band, SWITCHING, NO DATA) also
+    forgets the signals that were on. Slots are only given when a signal starts, so a
+    carrier kept over a visit to 868 MHz used to come back with no slot: no recording
+    and no live sound until Recording was switched off and on (fixed 2026-12-21).
   - **Under 2 GB free (`min_free_gb`): no new recordings**, the page says why;
     detection and the log carry on.
   - **Service stop** closes open recordings properly (unit `KillMode=mixed`:

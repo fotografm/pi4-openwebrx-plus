@@ -672,6 +672,10 @@ class Engine:
                 buf.clear()
                 if self.slot_sig or self.ring:
                     self.reset_rec()
+                # forget the signals too: slots are only given when a signal starts, so a
+                # signal kept over a pause (e.g. a visit to 868) came back with no slot and
+                # no sound until Recording was switched; now it starts again as new
+                self.signals.clear()
                 if (state, reason) != (self.state, self.reason):
                     print(f'{state}: {reason}', flush=True)
                 self.state, self.reason = state, reason
