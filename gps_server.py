@@ -2,7 +2,8 @@
 """
 gps_server.py  —  raspi88 pi4-openwebrx-plus: GPS + map (port 8201)
 
-Owns the GPS (VK-162 G-Mouse, u-blox 7, USB CDC on /dev/ttyACM0, NMEA). Read directly
+Owns the GPS (u-blox 8, 1546:01a8, or the earlier VK-162 G-Mouse, u-blox 7, 1546:01a7;
+both USB CDC on /dev/ttyACM0, NMEA). With both plugged in the u-blox 8 is used. Read directly
 with pyserial, no gpsd (cardscan / raspi80 lessons: gpsd needed a start delay + hot-plug
 restart). Unplugging and plugging back in is handled: the reader reopens every 3 s.
 
@@ -63,7 +64,9 @@ NTP_FLAG = Path('/run/systemd/timesync/synchronized')
 DAY_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 
 DEFAULTS = {
-    'devices': ['/dev/serial/by-id/usb-u-blox*', '/dev/ttyACM0'],
+    # first match wins: u-blox 8, then any other u-blox (u-blox 7), then the plain port
+    'devices': ['/dev/serial/by-id/usb-u-blox*u-blox_GNSS_receiver*',
+                '/dev/serial/by-id/usb-u-blox*', '/dev/ttyACM0'],
     'baud': 9600,
     'track_move_m': 50, 'track_min_s': 15, 'track_still_s': 300,
     'gpx_every_s': 60,
@@ -130,6 +133,16 @@ class Gps:
         self.antenna = ''
         self.chip = ''
         self.buf = b''
+
+    def reset(self):
+        """Forget everything from the last receiver: another one may be plugged in now."""
+        with self.lock:
+            self.seen = 0.0
+            self.lat = self.lon = self.alt = self.hdop = self.utc = None
+            self.kmh, self.sats, self.quality, self.rmc_ok = 0.0, 0, 0, False
+            self.view = {}
+            self.antenna = self.chip = ''
+            self.buf = b''
 
     def feed(self, data):
         self.buf += data
@@ -221,6 +234,7 @@ def reader():
             continue
         try:
             with serial.Serial(dev, CFG['baud'], timeout=1) as s:
+                GPS.reset()
                 GPS.present, GPS.dev = True, os.path.realpath(dev)
                 log(f'GPS open: {dev} -> {GPS.dev}')
                 while True:

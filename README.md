@@ -20,7 +20,7 @@ has internet, passthrough for hotspot clients.
 | Hotspot | onboard wlan0, SSID `raspi88`, WPA2 password from `secrets.env`, 2.4 GHz ch 6, Pi = **10.42.0.1** |
 | SDR | RTL-SDR (RTL2832U), OpenWebRX+ on :8073, bias-tee OFF |
 | Clock | DS3231 RTC on I²C (`dtoverlay=i2c-rtc,ds3231`), NTP over Ethernet |
-| GPS (optional) | VK-162 G-Mouse USB GPS (u-blox 7), port 8201 |
+| GPS (optional) | u-blox 8 USB GPS (before: VK-162 G-Mouse, u-blox 7; both work), port 8201 |
 | Power (optional) | Geekworm X1209 UPS HAT + 1-cell Li-ion pack, fed by a power bank or 12 V |
 
 ![Live page on PMR446: two signals at 446.044 and 446.181 MHz, bars with peak ticks, waterfall, signals table](docs/recorder-446.png)
@@ -741,7 +741,14 @@ How it got to this design (December 2026), for anyone changing it:
 ## GPS + map (port 8201)
 
 `gps_server.py` (service `pi4owrx-gps`, `install-gps.sh`) owns the GPS: a
-**VK-162 G-Mouse** (u-blox 7, `1546:01a7`, external puck) on `/dev/ttyACM0`.
+**u-blox 8** USB dongle (`1546:01a8`, GPS + BeiDou) on `/dev/ttyACM0`. The earlier
+**VK-162 G-Mouse** (u-blox 7, `1546:01a7`, external puck) still works; its cable
+radiated noise bars into the spectrum. No driver to install for either
+(kernel `cdc_acm`). With both plugged in, the u-blox 8 is used.
+
+- **u-blox 8 stick with a built-in antenna:** the flat antenna side must face the
+  sky, and it has no backup battery: every power-up is a cold start.
+  Its birdies are much weaker than the VK-162's, but it does not work well indoors.
 
 - **Read directly with pyserial, no gpsd** (raspi80/cardscan lesson: gpsd needed a
   start delay and a hot-plug restart). Unplug / plug back in is handled: the
